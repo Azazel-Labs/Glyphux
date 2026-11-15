@@ -17,7 +17,7 @@ exclude = ["examples/web-demo", "examples/unreal/Plugins/Glyphux/rust"]
 version = "0.5.0"
 edition = "2024"
 rust-version = "1.85"
-license = "MIT"
+license = "MIT-0"
 repository = "https://github.com/Azazel-Labs/Glyphux"
 
 [workspace.dependencies]

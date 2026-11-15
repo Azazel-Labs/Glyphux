@@ -4,7 +4,7 @@ version = "0.5.0"
 edition = "2024"
 rust-version = "1.94"
 publish = false
-license = "MIT"
+license = "MIT-0"
 repository = "https://github.com/Azazel-Labs/Glyphux"
 description = "The Rust half of the Glyphux Unreal Engine plugin: text layout, the glyph atlas and its GPU batches, glyph records for the materials"
 
