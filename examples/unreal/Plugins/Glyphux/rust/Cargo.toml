@@ -1,6 +1,6 @@
 [package]
 name = "glyphux-unreal"
-version = "0.5.0"
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.94"
 publish = false
@@ -14,8 +14,8 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 # glyphux-gpu from crates.io, so the plugin builds wherever it is copied. Inside the
-# repository, examples/unreal/.cargo/config.toml patches it to the crate beside it. Keep both
-# versions on the workspace version.
+# repository, examples/unreal/.cargo/config.toml patches it to the crate beside it.
+# scripts/bump.sh keeps both on the workspace version.
 glyphux-gpu = "0.5.0"
 # Ferreal (UCLASSes in Rust), from its repository until it is published, pinned to a commit
 # of its main branch (move both this and ferreal-build below together).

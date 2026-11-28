@@ -1,7 +1,10 @@
 # Releasing Glyphux
 
-The CI workflow in `.github/workflows/ci.yml` releases tags matching `v*`.
-A tag must exactly match the workspace version, for example `v0.5.0`.
+The workspace version in `Cargo.toml` (`[workspace.package]`) is the one source of
+truth. When the CI workflow in `.github/workflows/ci.yml` passes on a push to `main`
+whose version no `vX.Y.Z` tag has yet, it tags that commit and releases it. A push
+whose version is already tagged releases nothing, and a version behind the newest
+tag fails the run.
 
 ## Setup
 
@@ -12,19 +15,23 @@ not been published yet; its first publish needs a token that may publish new cra
 
 ## Release
 
-1. Update the workspace version and internal dependency versions in `Cargo.toml`,
-   plus the standalone web demo version in `examples/web-demo/Cargo.toml`.
-2. Update both lockfiles, validate the changes, and commit them.
-3. Create an annotated tag and push the commit and tag together:
+1. Raise the version, for example to the next patch release:
 
    ```sh
-   git tag -a v0.5.0 -m "Glyphux 0.5.0"
-   git push --atomic origin main v0.5.0
+   scripts/bump.sh patch   # or minor, major, or an exact version like 0.6.0
    ```
 
-The tag workflow checks versions, formatting, lints, tests, minimum Rust versions
+   This moves the workspace version and everything that has to repeat it: the
+   internal dependency versions in `Cargo.toml`, the Unreal plugin's `glyphux-gpu`
+   requirements and its `Glyphux.uplugin` `VersionName`, and all three lockfiles.
+   CI checks that these agree.
+2. Commit and push to `main` (`git commit -am "Release 0.6.0" && git push`).
+
+Pushing a matching `vX.Y.Z` tag yourself releases that tag the same way.
+
+The workflow checks versions, formatting, lints, tests, minimum Rust versions
 and the web demo build. After those pass, it creates the GitHub Release, verifies
-and publishes the four crates, and attaches offline CLI ZIPs for Linux, Windows
+and publishes the five crates, and attaches offline CLI ZIPs for Linux, Windows
 and macOS. Cargo handles dependency ordering. The token is used only in the
 publishing step.
 

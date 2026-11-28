@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu-web-demo"
-version = "0.5.0"
+version = "0.0.0"
 dependencies = [
  "glyphux-wgpu",
  "wasm-bindgen",

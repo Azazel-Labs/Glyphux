@@ -1,7 +1,11 @@
 # Formatting, lints and tests for the workspace, a fully optimized build of the web demo, a
 # build of the Godot addon, and, on pushes to main once the workspace and the web demo
-# pass, the web demo's deployment to GitHub Pages. Version tags
-# create a GitHub Release and publish the five crates after validation passes.
+# pass, the web demo's deployment to GitHub Pages.
+#
+# Releases follow Cargo.toml's [workspace.package] version, the one place it is set: when
+# everything passes on a push to main whose version no vX.Y.Z tag has yet, that commit is
+# tagged with it, a GitHub Release is created and the five crates are published. Raise it
+# with scripts/bump.sh patch|minor|major|X.Y.Z. Pushing a vX.Y.Z tag yourself releases too.
 name: CI
 
 on:
@@ -15,9 +19,10 @@ permissions:
   contents: read
 
 concurrency:
-  # A manual CI run must not cancel a release while crates are being uploaded.
+  # A newer push must not cancel a release while crates are being uploaded, so only
+  # pull request runs are cancelled.
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,9 +39,9 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
       - name: Check release version
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: |
           python3 - <<'PY'
           import os
@@ -46,7 +51,7 @@ jobs:
           root = tomllib.loads(pathlib.Path("Cargo.toml").read_text())
           version = root["workspace"]["package"]["version"]
           expected = f"v{version}"
-          if os.environ["RELEASE_TAG"] != expected:
+          if os.environ["RELEASE_TAG"] not in ("", expected):
               raise SystemExit(f"Release tag must be {expected}")
           for manifest in pathlib.Path("crates").glob("*/Cargo.toml"):
               package = tomllib.loads(manifest.read_text())["package"]
@@ -58,9 +63,14 @@ jobs:
           demo = tomllib.loads(pathlib.Path("examples/web-demo/Cargo.toml").read_text())["package"]
           godot = tomllib.loads(pathlib.Path("examples/godot/addons/glyphux/rust/Cargo.toml").read_text())["package"]
           examples = tomllib.loads(pathlib.Path("examples/Cargo.toml").read_text())["package"]
-          if demo["version"] != version:
-              raise SystemExit("The web demo's version must match the workspace")
-          if any(p.get("publish") is not False for p in (demo, godot, examples)):
+          unreal = tomllib.loads(pathlib.Path("examples/unreal/Plugins/Glyphux/rust/Cargo.toml").read_text())
+          for table in ("dependencies", "build-dependencies"):
+              gpu = unreal[table]["glyphux-gpu"]
+              if (gpu if isinstance(gpu, str) else gpu["version"]) != version:
+                  raise SystemExit(f"The Unreal plugin's glyphux-gpu {table} must be {version}")
+          if f'"VersionName": "{version}"' not in pathlib.Path("examples/unreal/Plugins/Glyphux/Glyphux.uplugin").read_text():
+              raise SystemExit(f"Glyphux.uplugin's VersionName must be {version}")
+          if any(p.get("publish") is not False for p in (demo, godot, examples, unreal["package"])):
               raise SystemExit("Examples, the web demo and the Godot addon must have publish = false")
           PY
       - run: cargo fmt --all --check
@@ -166,19 +176,87 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
 
-  release:
-    name: Create GitHub Release
+  tag:
+    name: Tag a new version
     needs: [check, msrv, godot, web-demo]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # One at a time, never cancelled mid-push. A newer push's run waits, then sees the newer main.
+    concurrency:
+      group: release-tag
+      cancel-in-progress: false
+    outputs:
+      tag: ${{ steps.plan.outputs.release == 'true' && format('v{0}', steps.plan.outputs.version) || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Plan
+        id: plan
+        run: |
+          # Only act on main's tip: if main has moved on, the newer push's CI run gets here too.
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "main has moved past $GITHUB_SHA; skipping"
+            exit 0
+          fi
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Cargo.toml's [workspace.package] version, '$version', isn't X.Y.Z"; exit 1
+          fi
+          # A version behind the newest release is a mistake (pre-releases of the newest X.Y.Z are fine).
+          newest="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)"
+          newest="${newest#v}"; newest="${newest%%-*}"
+          if [ -n "$newest" ] && [ "$newest" != "${version%%-*}" ] &&
+             [ "$(printf '%s\n%s\n' "$newest" "${version%%-*}" | sort -V | tail -1)" = "$newest" ]; then
+            echo "::error::Cargo.toml says $version, behind the newest release, v$newest. Raise it with scripts/bump.sh."
+            exit 1
+          fi
+          if [[ "$version" == *-* ]] && git rev-parse -q --verify "refs/tags/v${version%%-*}" >/dev/null; then
+            echo "::error::Cargo.toml says $version, a pre-release of v${version%%-*}, which is already out."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already released; nothing to do"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Releasing v$version"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tag
+        if: steps.plan.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          # Whoever pushed the commit, by their GitHub noreply address, so the version shows as
+          # theirs on GitHub without their email in the tag.
+          RELEASER: ${{ github.actor }}
+          RELEASER_ID: ${{ github.actor_id }}
+        run: |
+          git config user.name "$RELEASER"
+          git config user.email "$RELEASER_ID+$RELEASER@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "Glyphux $VERSION"
+          git push origin "refs/tags/v$VERSION"
+
+  # The jobs below run for a tag pushed by hand, or for the one the tag job just made (tags
+  # pushed with GITHUB_TOKEN don't start workflows, so they run in this same run instead).
+  release:
+    name: Create GitHub Release
+    needs: [check, msrv, godot, web-demo, tag]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || needs.tag.outputs.tag != '') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ needs.tag.outputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - name: Create release if absent
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.tag.outputs.tag || github.ref_name }}
         run: |
           if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --title "Glyphux $RELEASE_TAG" --generate-notes
@@ -187,7 +265,7 @@ jobs:
   publish:
     name: Publish crates.io release
     needs: [release]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     # Serialize releases, including releases with different tags.
     concurrency:
@@ -214,7 +292,7 @@ jobs:
   cli-binaries:
     name: Offline CLI (${{ matrix.os }})
     needs: [release]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     permissions:
       contents: write
     strategy:
@@ -233,7 +311,7 @@ jobs:
         run: cargo build --release --locked -p glyphux-cli
       - name: Package offline tools
         env:
-          ARCHIVE: glyphux-cli-${{ github.ref_name }}-${{ runner.os }}-${{ runner.arch }}.zip
+          ARCHIVE: glyphux-cli-${{ needs.release.outputs.tag }}-${{ runner.os }}-${{ runner.arch }}.zip
         run: |
           python - <<'PY'
           import os
@@ -252,6 +330,6 @@ jobs:
       - name: Attach tools to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          ARCHIVE: glyphux-cli-${{ github.ref_name }}-${{ runner.os }}-${{ runner.arch }}.zip
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          ARCHIVE: glyphux-cli-${{ needs.release.outputs.tag }}-${{ runner.os }}-${{ runner.arch }}.zip
         run: gh release upload "$RELEASE_TAG" "$ARCHIVE" --clobber
