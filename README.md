@@ -1,7 +1,17 @@
+<div align="center">
+
 # Glyphux
 
 [![CI](https://github.com/Azazel-Labs/Glyphux/actions/workflows/ci.yml/badge.svg)](https://github.com/Azazel-Labs/Glyphux/actions/workflows/ci.yml)
-· [Live web demo](https://azazel-labs.github.io/Glyphux/) ([WebGPU](https://www.w3.org/TR/webgpu/))
+[![Release](https://img.shields.io/github/v/release/Azazel-Labs/Glyphux)](https://github.com/Azazel-Labs/Glyphux/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/glyphux.svg)](https://crates.io/crates/glyphux)
+[![docs.rs](https://img.shields.io/docsrs/glyphux)](https://docs.rs/glyphux)
+[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange?logo=rust)](https://www.rust-lang.org)
+[![License: MIT-0](https://img.shields.io/badge/license-MIT--0-blue)](LICENSE)
+[![Discord](https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/zf9ncS4EW)
+[![Demo](https://img.shields.io/badge/demo-live_WebGPU-8a2be2)](https://azazel-labs.github.io/Glyphux/)
+
+</div>
 
 Glyphux builds on Viktor Chlumský's [msdfgen](https://github.com/Chlumsky/msdfgen) method:
 store distances to a shape's edges in a small texture, then use those distances to draw
