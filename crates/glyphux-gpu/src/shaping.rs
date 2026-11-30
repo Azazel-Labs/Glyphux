@@ -162,11 +162,23 @@ pub fn split_runs(fonts: &[&ShapingFont], text: &str) -> Vec<(usize, std::ops::R
 pub fn split_runs_with(
     count: usize,
     text: &str,
-    mut has: impl FnMut(usize, char) -> bool,
+    has: impl FnMut(usize, char) -> bool,
 ) -> Vec<(usize, std::ops::Range<usize>)> {
-    let mut runs: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+    let mut runs = Vec::new();
+    split_runs_into(count, text, has, &mut runs);
+    runs
+}
+
+/// [`split_runs_with`] into `runs`, replacing what it held.
+pub(crate) fn split_runs_into(
+    count: usize,
+    text: &str,
+    mut has: impl FnMut(usize, char) -> bool,
+    runs: &mut Vec<(usize, std::ops::Range<usize>)>,
+) {
+    runs.clear();
     if count == 0 {
-        return runs;
+        return;
     }
     for (i, c) in text.char_indices() {
         let current = runs.last().map(|r| r.0);
@@ -182,7 +194,6 @@ pub fn split_runs_with(
             _ => runs.push((f, i..i + c.len_utf8())),
         }
     }
-    runs
 }
 
 /// Reusable shaping state (buffers, compiled shape plans), and the features to apply.
@@ -203,6 +214,8 @@ pub struct Shaper {
     pub language: Option<harfrust::Language>,
     /// Paragraph direction: `None` detects it from the first strong character.
     pub base_rtl: Option<bool>,
+    /// Paragraph layout's working memory.
+    pub(crate) paragraph: crate::paragraph::Scratch,
 }
 
 impl Default for Shaper {
@@ -220,6 +233,7 @@ impl Shaper {
             features: Vec::new(),
             language: None,
             base_rtl: None,
+            paragraph: crate::paragraph::Scratch::default(),
         }
     }
 
@@ -272,6 +286,18 @@ impl Shaper {
         range: std::ops::Range<usize>,
     ) -> Vec<(std::ops::Range<usize>, Option<harfrust::Script>)> {
         let mut pieces = Vec::new();
+        self.script_runs_into(text, range, &mut pieces);
+        pieces
+    }
+
+    /// [`Shaper::script_runs`] into `pieces`, replacing what it held.
+    pub(crate) fn script_runs_into(
+        &mut self,
+        text: &str,
+        range: std::ops::Range<usize>,
+        pieces: &mut Vec<(std::ops::Range<usize>, Option<harfrust::Script>)>,
+    ) {
+        pieces.clear();
         let mut start = range.start;
         let mut script = None;
         for (i, c) in text[range.clone()].char_indices() {
@@ -290,7 +316,6 @@ impl Shaper {
             }
         }
         pieces.push((start..range.end, script));
-        pieces
     }
 
     /// Shapes `text[range]` in one direction and script, with `text[context]` around it as

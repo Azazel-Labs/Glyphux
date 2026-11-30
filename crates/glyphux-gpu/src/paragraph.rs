@@ -9,11 +9,16 @@
 //!   past the width; a word wider than the line breaks between its clusters. Trailing spaces
 //!   hang past the line's end.
 //! * Each line is shaped again on its own (shaping never joins across a break) and put in
-//!   visual order (bidi rules L1 and L2), then aligned.
+//!   visual order (bidi rules L1 and L2), then aligned. A paragraph that stays on one line
+//!   keeps the glyphs it was measured with, and text without right-to-left characters skips
+//!   the bidi algorithm, whose result it knows.
+//!
+//! Working memory lives in the [`Shaper`], so laying out with the same shaper again
+//! allocates little more than the result (and nothing more with [`layout_into`]).
 
 use std::ops::Range;
 
-use unicode_bidi::BidiInfo;
+use unicode_bidi::{BidiClass, BidiInfo};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 
 use crate::shaping::{ShapedGlyph, Shaper, ShapingFont};
@@ -116,6 +121,42 @@ struct Item {
     font: usize,
 }
 
+/// [`layout`]'s working memory, kept in the [`Shaper`] between layouts.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    items: Vec<Item>,
+    runs: Vec<(usize, Range<usize>)>,
+    advance: Vec<f32>,
+    glyphs: Vec<ShapedGlyph>,
+    /// The measuring pass's glyphs, and which of them each item's script runs made, in order.
+    measured: Vec<ShapedGlyph>,
+    segments: Vec<Range<usize>>,
+    lines: Vec<Range<usize>>,
+    scripts: Vec<(Range<usize>, Option<harfrust::Script>)>,
+    pieces: Vec<(Range<usize>, usize)>,
+}
+
+/// Whether a character can make text right to left, or embed or isolate it: what the bidi
+/// algorithm needs to see. Text without one is a single left-to-right run at level 0.
+fn bidi_relevant(c: char) -> bool {
+    c >= '\u{590}'
+        && matches!(
+            unicode_bidi::bidi_class(c),
+            BidiClass::R
+                | BidiClass::AL
+                | BidiClass::AN
+                | BidiClass::RLE
+                | BidiClass::RLO
+                | BidiClass::RLI
+                | BidiClass::LRE
+                | BidiClass::LRO
+                | BidiClass::LRI
+                | BidiClass::FSI
+                | BidiClass::PDF
+                | BidiClass::PDI
+        )
+}
+
 /// Lays out `text` in `spans`. `fonts` are font lists (primary, then fallbacks) that spans
 /// refer to; `can_draw(font, c)` says whether a font can draw a character (e.g. also
 /// whether its color glyph is supported), for fallback.
@@ -125,19 +166,67 @@ pub fn layout(
     spans: &[Span],
     fonts: &[&[&ShapingFont]],
     style: &ParagraphStyle,
-    mut can_draw: impl FnMut(&ShapingFont, char) -> bool,
+    can_draw: impl FnMut(&ShapingFont, char) -> bool,
 ) -> Paragraphs {
     let mut out = Paragraphs::default();
-    if spans.is_empty() || fonts.is_empty() {
-        return out;
+    layout_into(shaper, text, spans, fonts, style, can_draw, &mut out);
+    out
+}
+
+/// [`layout`] into `out`, replacing what it held and reusing its memory.
+pub fn layout_into(
+    shaper: &mut Shaper,
+    text: &str,
+    spans: &[Span],
+    fonts: &[&[&ShapingFont]],
+    style: &ParagraphStyle,
+    can_draw: impl FnMut(&ShapingFont, char) -> bool,
+    out: &mut Paragraphs,
+) {
+    let input = Input {
+        text,
+        spans,
+        fonts,
+        style,
+        shortcuts: true,
+    };
+    lay_out(shaper, &input, can_draw, out);
+}
+
+/// What [`layout`] was given, and whether to take its shortcuts (reusing a line's measured
+/// glyphs, skipping the bidi algorithm for left-to-right text): tests turn them off to check
+/// that they change nothing.
+struct Input<'a> {
+    text: &'a str,
+    spans: &'a [Span],
+    fonts: &'a [&'a [&'a ShapingFont]],
+    style: &'a ParagraphStyle,
+    shortcuts: bool,
+}
+
+fn lay_out(
+    shaper: &mut Shaper,
+    input: &Input<'_>,
+    mut can_draw: impl FnMut(&ShapingFont, char) -> bool,
+    out: &mut Paragraphs,
+) {
+    let (text, style) = (input.text, input.style);
+    out.glyphs.clear();
+    out.lines.clear();
+    out.width = 0.0;
+    out.height = 0.0;
+    if input.spans.is_empty() || input.fonts.is_empty() {
+        return;
     }
+    let mut scratch = std::mem::take(&mut shaper.paragraph);
     let mut top = 0.0f32;
     let mut start = 0;
     for para in text.split('\n') {
         let range = start..start + para.len();
         start = range.end + 1;
-        top = layout_paragraph(shaper, text, range, spans, fonts, style, &mut can_draw, top, &mut out);
+        top = layout_paragraph(shaper, &mut scratch, input, range, &mut can_draw, top, out);
     }
+    shaper.paragraph = scratch;
     out.height = top;
     let widest = out.lines.iter().map(|l| l.width).fold(0.0, f32::max);
     out.width = style.width.unwrap_or(widest);
@@ -148,12 +237,13 @@ pub fn layout(
             (Align::Start, true) | (Align::End, false) => out.width - line.width,
             (Align::Center, _) => 0.5 * (out.width - line.width),
         } - line.x;
-        for g in &mut out.glyphs[line.glyphs.clone()] {
-            g.x += shift;
+        if shift != 0.0 {
+            for g in &mut out.glyphs[line.glyphs.clone()] {
+                g.x += shift;
+            }
+            line.x += shift;
         }
-        line.x += shift;
     }
-    out
 }
 
 /// The span that styles byte `i`.
@@ -161,18 +251,22 @@ fn span_at(spans: &[Span], i: usize) -> usize {
     spans.iter().position(|s| s.range.contains(&i)).unwrap_or(0)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn layout_paragraph(
     shaper: &mut Shaper,
-    text: &str,
+    sc: &mut Scratch,
+    input: &Input<'_>,
     para: Range<usize>,
-    spans: &[Span],
-    fonts: &[&[&ShapingFont]],
-    style: &ParagraphStyle,
     can_draw: &mut impl FnMut(&ShapingFont, char) -> bool,
     mut top: f32,
     out: &mut Paragraphs,
 ) -> f32 {
+    let Input {
+        text,
+        spans,
+        fonts,
+        style,
+        shortcuts,
+    } = *input;
     let t = &text[para.clone()];
     if t.is_empty() {
         // An empty paragraph still takes a line, in its span's size.
@@ -193,7 +287,7 @@ fn layout_paragraph(
         return top + height;
     }
     // Items in logical order: span, then font fallback within it.
-    let mut items: Vec<Item> = Vec::new();
+    sc.items.clear();
     let mut i = para.start;
     while i < para.end {
         let s = span_at(spans, i);
@@ -210,47 +304,62 @@ fn layout_paragraph(
                 .min(para.end)
         };
         let list = fonts[spans[s].fonts.min(fonts.len() - 1)];
-        let runs = crate::shaping::split_runs_with(list.len(), &text[i..end], |f, c| can_draw(list[f], c));
-        for (f, r) in runs {
-            items.push(Item {
+        crate::shaping::split_runs_into(list.len(), &text[i..end], |f, c| can_draw(list[f], c), &mut sc.runs);
+        for (f, r) in &sc.runs {
+            sc.items.push(Item {
                 range: i + r.start..i + r.end,
                 span: s,
-                font: f,
+                font: *f,
             });
         }
         i = end;
     }
-    let base = style.base_rtl.map(|r| {
-        if r {
-            unicode_bidi::Level::rtl()
-        } else {
-            unicode_bidi::Level::ltr()
+    // Left-to-right text at level 0 needs no bidi analysis: one run per line, all left to right.
+    let ltr = shortcuts && style.base_rtl != Some(true) && !t.chars().any(bidi_relevant);
+    let bidi = if ltr {
+        None
+    } else {
+        let base = style.base_rtl.map(|r| {
+            if r {
+                unicode_bidi::Level::rtl()
+            } else {
+                unicode_bidi::Level::ltr()
+            }
+        });
+        let bidi = BidiInfo::new(t, base);
+        if bidi.paragraphs.is_empty() {
+            return top;
         }
-    });
-    let bidi = BidiInfo::new(t, base);
-    let Some(bpara) = bidi.paragraphs.first() else {
-        return top;
+        Some(bidi)
     };
-    let rtl = bpara.level.is_rtl();
+    let bpara = bidi.as_ref().map(|b| b.paragraphs[0].clone());
+    let rtl = bpara.as_ref().is_some_and(|p| p.level.is_rtl());
+    let level_rtl = |i: usize| bidi.as_ref().is_some_and(|b| b.levels[i].is_rtl());
     // Advance (pixels) per byte offset, measured on the whole paragraph shaped item by item.
-    let mut advance = vec![0.0f32; t.len() + 1];
-    let mut glyphs: Vec<ShapedGlyph> = Vec::new();
-    for item in &items {
+    sc.advance.clear();
+    sc.advance.resize(t.len() + 1, 0.0);
+    sc.measured.clear();
+    sc.segments.clear();
+    for item in &sc.items {
         let font = fonts[spans[item.span].fonts.min(fonts.len() - 1)][item.font];
         let size = spans[item.span].size;
         let local = item.range.start - para.start..item.range.end - para.start;
-        for (piece, script) in shaper.script_runs(t, local) {
-            let level_rtl = bidi.levels[piece.start].is_rtl();
-            glyphs.clear();
-            shaper.shape_piece(font, t, piece, 0..t.len(), level_rtl, script, 0.0, &mut glyphs);
-            for g in &glyphs {
-                advance[g.cluster as usize] += g.advance * size;
+        shaper.script_runs_into(t, local, &mut sc.scripts);
+        for (piece, script) in sc.scripts.iter().cloned() {
+            let first = sc.measured.len();
+            let rtl = level_rtl(piece.start);
+            shaper.shape_piece(font, t, piece, 0..t.len(), rtl, script, 0.0, &mut sc.measured);
+            for g in &sc.measured[first..] {
+                sc.advance[g.cluster as usize] += g.advance * size;
             }
+            sc.segments.push(first..sc.measured.len());
         }
     }
     // Greedy line breaking.
     let width = style.width.filter(|_| style.wrap).unwrap_or(f32::INFINITY);
-    let mut lines: Vec<Range<usize>> = Vec::new();
+    let advance = &sc.advance;
+    let lines = &mut sc.lines;
+    lines.clear();
     let mut line_start = 0;
     let mut line_width = 0.0f32;
     let mut prev = 0;
@@ -297,42 +406,56 @@ fn layout_paragraph(
     if line_start < t.len() || lines.is_empty() {
         lines.push(line_start..t.len());
     }
+    // A left-to-right paragraph on one line is shaped exactly as it was measured: the same
+    // pieces with the same context.
+    let reuse = ltr && lines.len() == 1 && lines[0] == (0..t.len());
     // Shape and order each line.
-    for line in lines {
-        let (levels, runs) = bidi.visual_runs(bpara, line.clone());
+    for line in sc.lines.iter().cloned() {
         let first = out.glyphs.len();
         let mut pen = 0.0f32;
         let (mut ascent, mut descent, mut height) = (0.0f32, 0.0f32, 0.0f32);
-        for run in runs {
-            let run_rtl = levels[run.start].is_rtl();
-            let mut pieces: Vec<(Range<usize>, usize)> = items
-                .iter()
-                .enumerate()
-                .filter_map(|(k, item)| {
-                    let a = (item.range.start - para.start).max(run.start);
-                    let b = (item.range.end - para.start).min(run.end);
-                    (a < b).then_some((a..b, k))
-                })
-                .collect();
+        let mut segment = 0;
+        // Left-to-right text is one run per line.
+        let (levels, runs) = match (&bidi, &bpara) {
+            (Some(b), Some(p)) => b.visual_runs(p, line.clone()),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let whole = [line.clone()];
+        for run in if bidi.is_some() { &runs[..] } else { &whole[..] }.iter().cloned() {
+            let run_rtl = levels.get(run.start).is_some_and(unicode_bidi::Level::is_rtl);
+            sc.pieces.clear();
+            sc.pieces.extend(sc.items.iter().enumerate().filter_map(|(k, item)| {
+                let a = (item.range.start - para.start).max(run.start);
+                let b = (item.range.end - para.start).min(run.end);
+                (a < b).then_some((a..b, k))
+            }));
             if run_rtl {
-                pieces.reverse();
+                sc.pieces.reverse();
             }
-            for (piece, k) in pieces {
-                let item = &items[k];
+            for (piece, k) in sc.pieces.iter().cloned() {
+                let item = &sc.items[k];
                 let span = &spans[item.span];
                 let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
                 let (a, d, h) = line_metrics(font, span.size, style.line_spacing);
                 ascent = ascent.max(a);
                 descent = descent.max(d);
                 height = height.max(h);
-                let mut scripts = shaper.script_runs(t, piece);
+                shaper.script_runs_into(t, piece, &mut sc.scripts);
                 if run_rtl {
-                    scripts.reverse();
+                    sc.scripts.reverse();
                 }
-                for (r, script) in scripts {
-                    glyphs.clear();
-                    shaper.shape_piece(font, t, r, line.clone(), run_rtl, script, 0.0, &mut glyphs);
-                    for g in &glyphs {
+                for (r, script) in sc.scripts.iter().cloned() {
+                    let glyphs = if reuse {
+                        let g = &sc.measured[sc.segments[segment].clone()];
+                        segment += 1;
+                        g
+                    } else {
+                        sc.glyphs.clear();
+                        shaper.shape_piece(font, t, r, line.clone(), run_rtl, script, 0.0, &mut sc.glyphs);
+                        &sc.glyphs[..]
+                    };
+                    let mut advance = 0.0;
+                    for g in glyphs {
                         out.glyphs.push(LaidGlyph {
                             fonts: span.fonts.min(fonts.len() - 1),
                             font: item.font,
@@ -344,14 +467,19 @@ fn layout_paragraph(
                             style: span.style,
                             cluster: para.start + g.cluster as usize,
                         });
+                        advance += g.advance;
                     }
-                    pen += glyphs.iter().map(|g| g.advance).sum::<f32>() * span.size;
+                    pen += advance * span.size;
                 }
             }
         }
         // Trailing spaces hang: they sit at the logical end (visually right of a
         // left-to-right line, left of a right-to-left one).
-        let hang = trailing_space(line.clone());
+        let hang = {
+            let s = &t[line.clone()];
+            let trimmed = s.trim_end_matches(char::is_whitespace);
+            sc.advance[line.start + trimmed.len()..line.end].iter().sum::<f32>()
+        };
         let line_rtl = rtl;
         let (x, w) = if line_rtl {
             (hang, pen - hang)
@@ -394,4 +522,108 @@ fn metrics(font: &ShapingFont, size: f32, spacing: f32) -> (f32, f32) {
     let (a, d, h) = line_metrics(font, size, spacing);
     let h = h.max(a + d);
     (0.5 * (h - a - d) + a, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn font(id: u32, name: &str) -> ShapingFont {
+        let path = format!("{}/../../examples/web-demo/assets/{name}", env!("CARGO_MANIFEST_DIR"));
+        ShapingFont::new(id, Arc::new(std::fs::read(path).unwrap()), 0).unwrap()
+    }
+
+    /// The shortcuts (glyphs reused from measuring, no bidi analysis for left-to-right text)
+    /// lay out exactly what the general path does, with one shaper reused throughout.
+    #[test]
+    fn shortcuts_change_nothing() {
+        let latin = font(0, "InterVariable-Latin.ttf");
+        let arabic = font(1, "NotoSansArabic-Subset.ttf");
+        let devanagari = font(2, "NotoSansDevanagari-Subset.ttf");
+        let list: &[&ShapingFont] = &[&latin, &arabic, &devanagari];
+        let fonts: &[&[&ShapingFont]] = &[list, list];
+        let texts = [
+            "Hello",
+            "1234.5",
+            "A paragraph long enough to wrap onto more than one line at a narrow width.",
+            "office affine fi fl ffi: ligatures and kerning AV To",
+            "trailing spaces   ",
+            "  leading spaces",
+            "two\nparagraphs\n\nwith an empty one",
+            "abc تكبير def",
+            "تكبير النص",
+            "mixed हिन्दी and Latin",
+            "embedded \u{202B}right to left\u{202C} text",
+            "isolated \u{2067}abc\u{2069} text",
+            "averyveryverylongwordthatcannotbreakanywhereatall",
+            "",
+        ];
+        let styles = [
+            ParagraphStyle::default(),
+            ParagraphStyle {
+                width: Some(120.0),
+                ..Default::default()
+            },
+            ParagraphStyle {
+                width: Some(300.0),
+                align: Align::Center,
+                ..Default::default()
+            },
+            ParagraphStyle {
+                width: Some(200.0),
+                wrap: false,
+                align: Align::End,
+                ..Default::default()
+            },
+            ParagraphStyle {
+                base_rtl: Some(true),
+                ..Default::default()
+            },
+            ParagraphStyle {
+                base_rtl: Some(false),
+                width: Some(90.0),
+                ..Default::default()
+            },
+        ];
+        let mut shaper = Shaper::new();
+        let mut fast = Paragraphs::default();
+        for text in texts {
+            // One span, and two with different sizes and fonts lists splitting the text.
+            let half = (0..=text.len() / 2)
+                .rev()
+                .find(|&i| text.is_char_boundary(i))
+                .unwrap_or(0);
+            let span = |range: Range<usize>, fonts, size, style| Span {
+                range,
+                fonts,
+                size,
+                style,
+            };
+            let spans_sets = [
+                vec![span(0..text.len(), 0, 16.0, 0)],
+                vec![span(0..half, 0, 14.0, 1), span(half..text.len(), 1, 22.0, 2)],
+            ];
+            for spans in &spans_sets {
+                for style in &styles {
+                    let input = |shortcuts| Input {
+                        text,
+                        spans,
+                        fonts,
+                        style,
+                        shortcuts,
+                    };
+                    let mut slow = Paragraphs::default();
+                    lay_out(&mut shaper, &input(false), ShapingFont::has_glyph, &mut slow);
+                    lay_out(&mut shaper, &input(true), ShapingFont::has_glyph, &mut fast);
+                    assert_eq!(fast, slow, "{text:?} {spans:?} {style:?}");
+                    assert_eq!(
+                        layout(&mut shaper, text, spans, fonts, style, ShapingFont::has_glyph),
+                        slow
+                    );
+                }
+            }
+        }
+    }
 }
