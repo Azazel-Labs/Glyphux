@@ -14,6 +14,8 @@ use glyphux::io::font::{Font as OutlineFont, FontMetrics, FontScaling};
 use harfrust::{Buffer, BufferFlags, Direction, Feature, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont};
 use unicode_bidi::BidiInfo;
 
+use crate::ascii::AsciiScript;
+
 pub use harfrust;
 
 /// A font prepared for shaping (and for loading the outlines of the glyphs it shapes to).
@@ -80,6 +82,11 @@ impl ShapingFont {
 
     pub fn units_per_em(&self) -> f32 {
         self.units_per_em
+    }
+
+    /// The shaper's font.
+    pub(crate) fn instance(&self) -> &harfrust::Font {
+        &self.instance
     }
 
     /// Outline of a glyph in em units (y up), or `None`.
@@ -204,6 +211,10 @@ pub struct Shaper {
     /// compiling the font's lookups for a script, direction and feature set) costs far more
     /// than shaping a short line with it.
     plans: Vec<(u32, ShapePlan)>,
+    /// How printable ASCII shapes in each font with no shaping ([`crate::ascii`]), by font id,
+    /// most recently added last, for the features in `ascii_features`.
+    ascii: Vec<(u32, Box<crate::ascii::Ascii>)>,
+    ascii_features: Vec<Feature>,
     /// OpenType features for every run, e.g. `"smcp".parse()`, `"-liga".parse()`,
     /// `"ss01=1".parse()`. Defaults (kerning, ligatures, marks, contextual forms…) apply
     /// without listing them. Ranges use UTF-8 byte offsets in the original line,
@@ -230,6 +241,8 @@ impl Shaper {
             buffer: Some(Buffer::new()),
             probe: Some(Buffer::new()),
             plans: Vec::new(),
+            ascii: Vec::new(),
+            ascii_features: Vec::new(),
             features: Vec::new(),
             language: None,
             base_rtl: None,
@@ -250,6 +263,65 @@ impl Shaper {
         let s = b.script();
         self.probe = Some(b);
         s
+    }
+
+    /// How printable ASCII shapes in `font` with the current features, analyzed on first use.
+    #[cfg(test)]
+    pub(crate) fn ascii(&mut self, font: &ShapingFont) -> &crate::ascii::Ascii {
+        let i = self.ascii_index(font);
+        &self.ascii[i].1
+    }
+
+    /// Index in `self.ascii` of how printable ASCII shapes in `font` with the current
+    /// features, analyzed on first use.
+    fn ascii_index(&mut self, font: &ShapingFont) -> usize {
+        if self.ascii_features != self.features {
+            self.ascii.clear();
+            self.ascii_features.clone_from(&self.features);
+        }
+        if let Some(i) = self.ascii.iter().position(|(id, _)| *id == font.id) {
+            return i;
+        }
+        if self.ascii.len() >= PLAN_CACHE {
+            self.ascii.remove(0);
+        }
+        let ascii = crate::ascii::Ascii::new(font, &self.features);
+        self.ascii.push((font.id, Box::new(ascii)));
+        self.ascii.len() - 1
+    }
+
+    /// Shapes the two characters of `pair` alone, left to right in `script`: each glyph with
+    /// its x and y offsets and advances, in font units.
+    fn shape_pair(
+        &mut self,
+        font: &ShapingFont,
+        pair: [u8; 2],
+        script: Option<harfrust::Script>,
+    ) -> Vec<(u32, [i32; 4])> {
+        let shaper_font = ShaperFont::new(&font.instance);
+        let mut buf = self.buffer.take().unwrap_or_default();
+        buf.clear();
+        buf.push(u32::from(pair[0]), 0);
+        buf.push(u32::from(pair[1]), 1);
+        buf.set_direction(Direction::LeftToRight);
+        buf.set_script(script);
+        buf.set_language(self.language.clone());
+        buf.set_flags(BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT);
+        buf.guess_segment_properties();
+        let i = self.plan(font, &buf);
+        let plan = &self.plans[i].1;
+        let options = ShapeOptions::new().plan(Some(plan)).features(&self.features);
+        let mut glyphs = Vec::new();
+        if harfrust::shape(&shaper_font, &mut buf, options).is_ok() {
+            for (info, pos) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
+                glyphs.push((
+                    info.glyph_id,
+                    [pos.x_offset, pos.y_offset, pos.x_advance, pos.y_advance],
+                ));
+            }
+        }
+        self.buffer = Some(buf);
+        glyphs
     }
 
     /// Index in `self.plans` of the plan for `font` and the buffer's properties, compiled on
@@ -323,6 +395,44 @@ impl Shaper {
     /// the pen position after them. Clusters are byte offsets in `text`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_piece(
+        &mut self,
+        font: &ShapingFont,
+        text: &str,
+        range: std::ops::Range<usize>,
+        context: std::ops::Range<usize>,
+        rtl: bool,
+        script: Option<harfrust::Script>,
+        pen: f32,
+        out: &mut Vec<ShapedGlyph>,
+    ) -> f32 {
+        let scale = 1.0 / font.units_per_em;
+        // Printable ASCII the font only kerns comes out of the shaper as the character map,
+        // advances and kerning pairs make it ([`crate::ascii`]). Right to left, characters
+        // mirror; with features over part of the text, a pair shapes differently where it is.
+        let bytes = &text.as_bytes()[range.clone()];
+        let global = |f: &Feature| f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END;
+        if !rtl
+            && self.features.iter().all(global)
+            && let Some(s) = AsciiScript::of(script, bytes)
+        {
+            let i = self.ascii_index(font);
+            loop {
+                match self.ascii[i].1.unmeasured(bytes, s) {
+                    Err(()) => break,
+                    Ok(None) => return self.ascii[i].1.shape(text, range, s, scale, pen, out),
+                    Ok(Some(pair)) => {
+                        let glyphs = self.shape_pair(font, pair, s.script());
+                        self.ascii[i].1.measured(pair, s, &glyphs);
+                    }
+                }
+            }
+        }
+        self.shape_harfrust(font, text, range, context, rtl, script, pen, out)
+    }
+
+    /// [`Shaper::shape_piece`] through HarfRust, always.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn shape_harfrust(
         &mut self,
         font: &ShapingFont,
         text: &str,

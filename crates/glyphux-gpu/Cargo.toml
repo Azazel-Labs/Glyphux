@@ -13,7 +13,7 @@ categories = ["graphics", "rendering"]
 default = ["shaping"]
 # OpenType text shaping with HarfRust (HarfBuzz's Rust port): ligatures, kerning (GPOS),
 # marks, complex scripts, right-to-left; paragraph layout with UAX #14 line breaking.
-shaping = ["dep:harfrust", "dep:unicode-bidi", "dep:unicode-linebreak"]
+shaping = ["dep:harfrust", "dep:read-fonts", "dep:unicode-bidi", "dep:unicode-linebreak"]
 # The shading functions translated to GLSL with naga (`glsl` module), for backends whose
 # shaders are GLSL-like (Godot).
 glsl = ["dep:naga", "naga/glsl-out"]
@@ -28,6 +28,8 @@ hlsl = ["dep:naga", "naga/hlsl-out"]
 glyphux = { workspace = true, features = ["gpu"] }
 bytemuck.workspace = true
 harfrust = { version = "0.14", default-features = false, features = ["std"], optional = true }
+# The font tables HarfRust reads, the same version, to see which glyphs its lookups touch.
+read-fonts = { version = "0.45", default-features = false, features = ["std"], optional = true }
 unicode-bidi = { version = "0.3", optional = true }
 unicode-linebreak = { version = "0.1", optional = true }
 naga = { workspace = true, optional = true }

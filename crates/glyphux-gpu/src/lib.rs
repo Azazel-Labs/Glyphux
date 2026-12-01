@@ -16,6 +16,8 @@
 //! workers generate the fields with glyphux's CPU generator, and
 //! [`GlyphAtlas::take_fields`] returns their texels for the backend to upload.
 
+#[cfg(feature = "shaping")]
+mod ascii;
 pub mod atlas;
 pub mod color_atlas;
 mod cpu;
