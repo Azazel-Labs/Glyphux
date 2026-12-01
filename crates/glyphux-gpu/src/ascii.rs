@@ -622,4 +622,21 @@ mod tests {
         // In Inter, letters (but i and j), digits and most punctuation take the shortcut.
         assert!(fast * 3 > all, "the shortcut applied to {fast} of {all}");
     }
+
+    /// The glyphs remembered for ASCII are the character map's, in a variable instance too.
+    #[test]
+    fn ascii_glyphs_are_the_charmaps() {
+        let fonts = [
+            font(0, "Inter-Regular.otf"),
+            font(1, "InterVariable-Latin.ttf").with_variations(2, &[("wght", 800.0)]),
+        ];
+        for f in &fonts {
+            let charmap = f.instance().charmap();
+            for c in (0..160).filter_map(char::from_u32) {
+                let glyph = charmap.map_unicode(c).map(GlyphId::to_u32);
+                assert_eq!(f.glyph(c), glyph, "{c:?}");
+                assert_eq!(f.has_glyph(c), glyph.is_some(), "{c:?}");
+            }
+        }
+    }
 }

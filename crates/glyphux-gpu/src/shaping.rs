@@ -29,7 +29,13 @@ pub struct ShapingFont {
     instance: harfrust::Font,
     units_per_em: f32,
     metrics: FontMetrics,
+    /// The glyph each ASCII character maps to, [`NO_GLYPH`] for none: looked up for every
+    /// character of most text, to choose its font.
+    ascii: Box<[u32; 128]>,
 }
+
+/// In [`ShapingFont`]'s ASCII glyphs, a character the font doesn't map.
+const NO_GLYPH: u32 = u32::MAX;
 
 impl ShapingFont {
     /// Parses a font (index `index` of a collection). `None` if it is not a font.
@@ -40,6 +46,13 @@ impl ShapingFont {
         let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
         let instance = harfrust::Font::new(harfrust::font::Blob::from(blob), index)?;
         let units_per_em = instance.units_per_em().max(1) as f32;
+        // Variations don't change the character map, so this holds for every instance.
+        let charmap = instance.charmap();
+        let ascii = Box::new(std::array::from_fn(|c| {
+            char::from_u32(c as u32)
+                .and_then(|c| charmap.map_unicode(c))
+                .map_or(NO_GLYPH, harfrust::GlyphId::to_u32)
+        }));
         Some(ShapingFont {
             id,
             data,
@@ -48,6 +61,7 @@ impl ShapingFont {
             instance,
             units_per_em,
             metrics,
+            ascii,
         })
     }
 
@@ -115,13 +129,19 @@ impl ShapingFont {
 
     /// The glyph `c` maps to, through the shaper's own (cached) character map.
     pub fn glyph(&self, c: char) -> Option<u32> {
-        self.instance.charmap().map_unicode(c).map(harfrust::GlyphId::to_u32)
+        match self.ascii.get(c as usize) {
+            Some(&g) => (g != NO_GLYPH).then_some(g),
+            None => self.instance.charmap().map_unicode(c).map(harfrust::GlyphId::to_u32),
+        }
     }
 
     /// Whether the font maps `c` to a glyph (for choosing a fallback font per line), through
     /// the shaper's own (cached) character map.
     pub fn has_glyph(&self, c: char) -> bool {
-        self.instance.charmap().map_unicode(c).is_some()
+        match self.ascii.get(c as usize) {
+            Some(&g) => g != NO_GLYPH,
+            None => self.instance.charmap().map_unicode(c).is_some(),
+        }
     }
 
     /// Ascender, descender, line height etc. in em units.
