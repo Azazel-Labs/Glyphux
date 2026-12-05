@@ -182,6 +182,48 @@ impl Ascii {
         pairs[i * COUNT + j] = kern;
     }
 
+    /// Records every pair of `text[range]` (each character shaping simply) from `glyphs`, how
+    /// the whole of it shaped from pen position `pen` (em, font units scaled by `scale`): when
+    /// each character came out as its own glyph, in order, with no offsets, and only the
+    /// advances of the characters a kerning lookup covers changed (and not the last one's),
+    /// each pair adds to its first glyph what it does alone. Records nothing and returns false
+    /// when it didn't shape so.
+    pub(crate) fn learned(
+        &mut self,
+        text: &str,
+        range: std::ops::Range<usize>,
+        script: AsciiScript,
+        glyphs: &[crate::shaping::ShapedGlyph],
+        scale: f32,
+        mut pen: f32,
+    ) -> bool {
+        let bytes = &text.as_bytes()[range.clone()];
+        if glyphs.len() != bytes.len() {
+            return false;
+        }
+        for (k, (&c, g)) in bytes.iter().zip(glyphs).enumerate() {
+            let Some(i) = self.simple(c) else { return false };
+            let kern = (g.advance / scale).round() as i32 - self.advances[i];
+            let plain = g.glyph == self.glyphs[i] && g.cluster == (range.start + k) as u32 && g.x == pen && g.y == 0.0;
+            if !plain || (kern != 0 && (!self.kerned[i] || k + 1 == bytes.len())) {
+                return false;
+            }
+            pen += g.advance;
+        }
+        let pairs = &mut self.pairs[script as usize];
+        if pairs.is_empty() {
+            pairs.resize(COUNT * COUNT, UNKNOWN);
+        }
+        for (k, w) in bytes.windows(2).enumerate() {
+            let i = usize::from(w[0] - FIRST);
+            if self.kerned[i] {
+                let j = usize::from(w[1] - FIRST);
+                pairs[i * COUNT + j] = (glyphs[k].advance / scale).round() as i32 - self.advances[i];
+            }
+        }
+        true
+    }
+
     /// Appends the glyphs of `text[range]`, all measured (see [`Ascii::unmeasured`]), to `out`
     /// from pen position `pen` (em), scaling font units by `scale`, and returns the pen position
     /// after them.
@@ -621,6 +663,54 @@ mod tests {
         }
         // In Inter, letters (but i and j), digits and most punctuation take the shortcut.
         assert!(fast * 3 > all, "the shortcut applied to {fast} of {all}");
+    }
+
+    /// The pairs learned from how whole texts shape are the pairs as they shape alone, in the
+    /// texts' script.
+    #[test]
+    fn pairs_learned_from_texts_are_the_pairs_alone() {
+        let fonts = [
+            font(0, "Inter-Regular.otf"),
+            font(1, "InterVariable-Latin.ttf").with_variations(2, &[("wght", 800.0)]),
+        ];
+        let texts = [
+            "AVATAR Toyota WAVE Yo, To. Te Tr",
+            "Total: $1,234.56 (12.5%) -> 99 / 100",
+            "L12 Open Card 1499 AV To Ty Yo Wa LT",
+        ];
+        for features in [&[][..], &["tnum"][..]] {
+            let features: Vec<Feature> = features.iter().map(|f| f.parse().unwrap()).collect();
+            for f in &fonts {
+                for script in [None, Some(Script::LATIN)] {
+                    let mut shaper = Shaper::new();
+                    shaper.features.clone_from(&features);
+                    let mut learned = 0;
+                    for t in texts {
+                        let n = t.len();
+                        shaper.shape_piece(f, t, 0..n, 0..n, false, script, 0.0, &mut Vec::new());
+                        let s = AsciiScript::of(script, t.as_bytes()).unwrap();
+                        let mut alone = Ascii::new(f, &features);
+                        for w in t.as_bytes().windows(2) {
+                            let glyphs = shaper.shape_pair(f, [w[0], w[1]], s.script());
+                            alone.measured([w[0], w[1]], s, &glyphs);
+                        }
+                        let k = |w: &[u8]| usize::from(w[0] - FIRST) * COUNT + usize::from(w[1] - FIRST);
+                        let whole = &shaper.ascii(f).pairs[s as usize];
+                        for w in t.as_bytes().windows(2).filter(|w| whole[k(w)] != UNKNOWN) {
+                            let pair = std::str::from_utf8(w).unwrap();
+                            assert_eq!(
+                                whole[k(w)],
+                                alone.pairs[s as usize][k(w)],
+                                "{pair:?} in {t:?}, font {}",
+                                f.id
+                            );
+                            learned += 1;
+                        }
+                    }
+                    assert!(learned > 5, "{learned} pairs learned, font {}, {script:?}", f.id);
+                }
+            }
+        }
     }
 
     /// The glyphs remembered for ASCII are the character map's, in a variable instance too.

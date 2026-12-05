@@ -312,7 +312,7 @@ impl Shaper {
 
     /// Shapes the two characters of `pair` alone, left to right in `script`: each glyph with
     /// its x and y offsets and advances, in font units.
-    fn shape_pair(
+    pub(crate) fn shape_pair(
         &mut self,
         font: &ShapingFont,
         pair: [u8; 2],
@@ -436,10 +436,25 @@ impl Shaper {
             && let Some(s) = AsciiScript::of(script, bytes)
         {
             let i = self.ascii_index(font);
+            let mut whole = true;
             loop {
                 match self.ascii[i].1.unmeasured(bytes, s) {
                     Err(()) => break,
                     Ok(None) => return self.ascii[i].1.shape(text, range, s, scale, pen, out),
+                    // Shaped whole, a text that shapes as pairs tells them all at once.
+                    Ok(Some(_)) if whole => {
+                        whole = false;
+                        let first = out.len();
+                        let end =
+                            self.shape_harfrust(font, text, range.clone(), context.clone(), rtl, script, pen, out);
+                        if self.ascii[i]
+                            .1
+                            .learned(text, range.clone(), s, &out[first..], scale, pen)
+                        {
+                            return end;
+                        }
+                        out.truncate(first);
+                    }
                     Ok(Some(pair)) => {
                         let glyphs = self.shape_pair(font, pair, s.script());
                         self.ascii[i].1.measured(pair, s, &glyphs);
