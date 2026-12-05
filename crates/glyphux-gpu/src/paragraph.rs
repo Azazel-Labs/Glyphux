@@ -130,7 +130,8 @@ pub(crate) struct Scratch {
     glyphs: Vec<ShapedGlyph>,
     /// The measuring pass's glyphs, and which of them each item's script runs made, in order.
     measured: Vec<ShapedGlyph>,
-    segments: Vec<Range<usize>>,
+    /// Measured glyphs per shaped piece, in logical order, with the item each belongs to.
+    segments: Vec<(Range<usize>, usize)>,
     lines: Vec<Range<usize>>,
     scripts: Vec<(Range<usize>, Option<harfrust::Script>)>,
     pieces: Vec<(Range<usize>, usize)>,
@@ -340,7 +341,7 @@ fn layout_paragraph(
     sc.advance.resize(t.len() + 1, 0.0);
     sc.measured.clear();
     sc.segments.clear();
-    for item in &sc.items {
+    for (k, item) in sc.items.iter().enumerate() {
         let font = fonts[spans[item.span].fonts.min(fonts.len() - 1)][item.font];
         let size = spans[item.span].size;
         let local = item.range.start - para.start..item.range.end - para.start;
@@ -352,7 +353,7 @@ fn layout_paragraph(
             for g in &sc.measured[first..] {
                 sc.advance[g.cluster as usize] += g.advance * size;
             }
-            sc.segments.push(first..sc.measured.len());
+            sc.segments.push((first..sc.measured.len(), k));
         }
     }
     // Greedy line breaking.
@@ -369,7 +370,9 @@ fn layout_paragraph(
         let trimmed = s.trim_end_matches(char::is_whitespace);
         seg_width(r.start + trimmed.len()..r.end)
     };
-    for (bo, kind) in linebreaks(t) {
+    // Unbounded, only a mandatory break ends a line: without one, the paragraph is one line.
+    let unbroken = shortcuts && width == f32::INFINITY && !t.contains(MANDATORY);
+    for (bo, kind) in linebreaks(t).filter(|_| !unbroken) {
         let seg = prev..bo;
         let w = seg_width(seg.clone());
         let visible = w - trailing_space(seg.clone());
@@ -414,14 +417,36 @@ fn layout_paragraph(
         let first = out.glyphs.len();
         let mut pen = 0.0f32;
         let (mut ascent, mut descent, mut height) = (0.0f32, 0.0f32, 0.0f32);
-        let mut segment = 0;
         // Left-to-right text is one run per line.
         let (levels, runs) = match (&bidi, &bpara) {
             (Some(b), Some(p)) => b.visual_runs(p, line.clone()),
             _ => (Vec::new(), Vec::new()),
         };
+        if reuse {
+            // Its measured pieces in order, each in its item's font and size.
+            let mut last = usize::MAX;
+            for (glyphs, k) in sc.segments.iter().cloned() {
+                let item = &sc.items[k];
+                let span = &spans[item.span];
+                if k != last {
+                    last = k;
+                    let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
+                    let (a, d, h) = line_metrics(font, span.size, style.line_spacing);
+                    ascent = ascent.max(a);
+                    descent = descent.max(d);
+                    height = height.max(h);
+                }
+                let glyphs = &sc.measured[glyphs];
+                pen = place(out, glyphs, item, span, fonts.len(), pen, para.start);
+            }
+        }
         let whole = [line.clone()];
-        for run in if bidi.is_some() { &runs[..] } else { &whole[..] }.iter().cloned() {
+        let runs = match (reuse, &bidi) {
+            (true, _) => &[][..],
+            (false, Some(_)) => &runs[..],
+            (false, None) => &whole[..],
+        };
+        for run in runs.iter().cloned() {
             let run_rtl = levels.get(run.start).is_some_and(unicode_bidi::Level::is_rtl);
             sc.pieces.clear();
             sc.pieces.extend(sc.items.iter().enumerate().filter_map(|(k, item)| {
@@ -445,31 +470,9 @@ fn layout_paragraph(
                     sc.scripts.reverse();
                 }
                 for (r, script) in sc.scripts.iter().cloned() {
-                    let glyphs = if reuse {
-                        let g = &sc.measured[sc.segments[segment].clone()];
-                        segment += 1;
-                        g
-                    } else {
-                        sc.glyphs.clear();
-                        shaper.shape_piece(font, t, r, line.clone(), run_rtl, script, 0.0, &mut sc.glyphs);
-                        &sc.glyphs[..]
-                    };
-                    let mut advance = 0.0;
-                    for g in glyphs {
-                        out.glyphs.push(LaidGlyph {
-                            fonts: span.fonts.min(fonts.len() - 1),
-                            font: item.font,
-                            glyph: g.glyph,
-                            x: pen + g.x * span.size,
-                            y: -g.y * span.size,
-                            advance: g.advance * span.size,
-                            size: span.size,
-                            style: span.style,
-                            cluster: para.start + g.cluster as usize,
-                        });
-                        advance += g.advance;
-                    }
-                    pen += advance * span.size;
+                    sc.glyphs.clear();
+                    shaper.shape_piece(font, t, r, line.clone(), run_rtl, script, 0.0, &mut sc.glyphs);
+                    pen = place(out, &sc.glyphs, item, span, fonts.len(), pen, para.start);
                 }
             }
         }
@@ -506,6 +509,38 @@ fn layout_paragraph(
         top += height;
     }
     top
+}
+
+/// Characters that end a line wherever they are (UAX #14 classes BK, CR, LF and NL).
+const MANDATORY: [char; 7] = ['\n', '\r', '\u{B}', '\u{C}', '\u{85}', '\u{2028}', '\u{2029}'];
+
+/// Appends a piece's shaped glyphs (em) to `out` at `pen` (pixels), in `item`'s span, and returns the pen
+/// after them.
+fn place(
+    out: &mut Paragraphs,
+    glyphs: &[ShapedGlyph],
+    item: &Item,
+    span: &Span,
+    font_lists: usize,
+    pen: f32,
+    para_start: usize,
+) -> f32 {
+    let mut advance = 0.0;
+    for g in glyphs {
+        out.glyphs.push(LaidGlyph {
+            fonts: span.fonts.min(font_lists - 1),
+            font: item.font,
+            glyph: g.glyph,
+            x: pen + g.x * span.size,
+            y: -g.y * span.size,
+            advance: g.advance * span.size,
+            size: span.size,
+            style: span.style,
+            cluster: para_start + g.cluster as usize,
+        });
+        advance += g.advance;
+    }
+    pen + advance * span.size
 }
 
 /// Ascent, descent (positive, below the baseline) and line box height of a font at `size`.
@@ -558,6 +593,7 @@ mod tests {
             "embedded \u{202B}right to left\u{202C} text",
             "isolated \u{2067}abc\u{2069} text",
             "averyveryverylongwordthatcannotbreakanywhereatall",
+            "carriage\rreturn, line\u{2028}separator, next\u{85}line, form\u{C}feed",
             "",
         ];
         let styles = [

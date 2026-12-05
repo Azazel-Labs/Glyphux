@@ -16,13 +16,13 @@ crate-type = ["staticlib", "rlib"]
 # glyphux-gpu from crates.io, so the plugin builds wherever it is copied. Inside the
 # repository, examples/unreal/.cargo/config.toml patches it to the crate beside it.
 # scripts/bump.sh keeps both on the workspace version.
-glyphux-gpu = "0.5.3"
+glyphux-gpu = "0.5.4"
 # Ferreal (UCLASSes in Rust), from its repository until it is published, pinned to a commit
 # of its main branch (move both this and ferreal-build below together).
 ferreal = { git = "https://github.com/Azazel-Labs/Ferreal", rev = "210fcee5aa815598a8d6c4afe199be9e1d194160" }
 
 [build-dependencies]
-glyphux-gpu = { version = "0.5.3", default-features = false, features = ["hlsl"] }
+glyphux-gpu = { version = "0.5.4", default-features = false, features = ["hlsl"] }
 ferreal-build = { git = "https://github.com/Azazel-Labs/Ferreal", rev = "210fcee5aa815598a8d6c4afe199be9e1d194160" }
 
 # Its own workspace (the Glyphux workspace excludes it).
