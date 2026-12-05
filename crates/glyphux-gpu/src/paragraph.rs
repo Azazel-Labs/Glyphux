@@ -370,9 +370,14 @@ fn layout_paragraph(
         let trimmed = s.trim_end_matches(char::is_whitespace);
         seg_width(r.start + trimmed.len()..r.end)
     };
-    // Unbounded, only a mandatory break ends a line: without one, the paragraph is one line.
-    let unbroken = shortcuts && width == f32::INFINITY && !t.contains(MANDATORY);
-    for (bo, kind) in linebreaks(t).filter(|_| !unbroken) {
+    // Without a mandatory break, a paragraph that fits is one line: unbounded, or bounded by more than its
+    // positive advances add up to (no line's width can be more, however it's broken). Then its break
+    // opportunities aren't looked for at all.
+    let unbroken = shortcuts
+        && !t.contains(MANDATORY)
+        && (width == f32::INFINITY || advance.iter().filter(|&&a| a > 0.0).sum::<f32>() <= width);
+    let breaks = (!unbroken).then(|| linebreaks(t)).into_iter().flatten();
+    for (bo, kind) in breaks {
         let seg = prev..bo;
         let w = seg_width(seg.clone());
         let visible = w - trailing_space(seg.clone());
