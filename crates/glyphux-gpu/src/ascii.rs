@@ -6,7 +6,10 @@
 //! A substitution that needs a sequence (a ligature, a contextual rule) only does something
 //! where the sequence is there. So text whose glyphs no lookup the shaper applies covers, or
 //! covers only with sequences that can't be made of printable ASCII, keeps the glyphs the
-//! character map gives it, through every substitution.
+//! character map gives it, through every substitution. Nor does text where a sequence could be
+//! made of it but isn't: each rule needs a certain glyph right after the one it starts at (the
+//! next of its input, or the first after it), or right before; text without any of those pairs
+//! keeps its glyphs too: a ligature of `-` and `>` leaves `-` alone in `x-y`.
 //!
 //! Positioning that keeps them simple is pair kerning that adjusts the first glyph of a pair
 //! only, with no glyph of the text skipped as a mark: then each glyph's advance is its own plus
@@ -108,6 +111,9 @@ pub(crate) struct Ascii {
     advances: [i32; COUNT],
     /// Whether a kerning lookup covers it, so the pairs it starts are measured.
     kerned: [bool; COUNT],
+    /// The characters that, right after it, may let a lookup change a glyph (by index, as
+    /// bits): text with such a pair goes through the shaper.
+    follow: [u128; COUNT],
     /// What each pair adds to its first glyph's advance, by [`AsciiScript`], as measured:
     /// `COUNT * COUNT` each once one is measured.
     pairs: [Vec<i32>; 3],
@@ -120,6 +126,7 @@ impl Ascii {
             glyphs: [SHAPED; COUNT],
             advances: [0; COUNT],
             kerned: [false; COUNT],
+            follow: [0; COUNT],
             pairs: Default::default(),
         };
         let shaper_font = ShaperFont::new(font.instance());
@@ -129,7 +136,8 @@ impl Ascii {
                 ascii.advances[i] = shaper_font.glyph_h_advance(g);
             }
         }
-        if Analysis::new(&ascii.glyphs).run(&mut ascii, font, features).is_err() {
+        let analysis = Analysis { nominal: ascii.glyphs };
+        if analysis.run(&mut ascii, font, features).is_err() {
             ascii.glyphs = [SHAPED; COUNT];
         }
         ascii
@@ -142,23 +150,28 @@ impl Ascii {
     }
 
     /// Whether every character of `text` shapes simply, and the first pair in it not measured
-    /// yet in `script`, as characters; `Err` when one doesn't shape simply.
+    /// yet in `script`, as characters; `Err` when one doesn't shape simply, or a pair in it may
+    /// let a lookup change it.
     pub(crate) fn unmeasured(&self, text: &[u8], script: AsciiScript) -> Result<Option<[u8; 2]>, ()> {
         let pairs = &self.pairs[script as usize];
+        let mut first = None;
         for (k, &c) in text.iter().enumerate() {
             let i = self.simple(c).ok_or(())?;
-            if let Some(&next) = text.get(k + 1)
-                && self.kerned[i]
-            {
+            if let Some(&next) = text.get(k + 1) {
                 let j = self.simple(next).ok_or(())?;
-                match pairs.get(i * COUNT + j).copied().unwrap_or(UNKNOWN) {
-                    UNKNOWN => return Ok(Some([c, next])),
-                    NOT_KERNING => return Err(()),
-                    _ => {}
+                if self.follow[i] & (1 << j) != 0 {
+                    return Err(());
+                }
+                if self.kerned[i] {
+                    match pairs.get(i * COUNT + j).copied().unwrap_or(UNKNOWN) {
+                        UNKNOWN => first = first.or(Some([c, next])),
+                        NOT_KERNING => return Err(()),
+                        _ => {}
+                    }
                 }
             }
         }
-        Ok(None)
+        Ok(first)
     }
 
     /// Records how the pair `pair` shaped alone in `script`: `glyphs` as (glyph, x and y
@@ -261,30 +274,102 @@ impl Ascii {
     }
 }
 
-/// Working state of [`Ascii::new`]: the glyphs printable ASCII maps to, which may appear in
-/// a sequence a lookup needs.
+/// Working state of [`Ascii::new`].
 struct Analysis {
-    alphabet: Vec<u32>,
+    /// Each character's glyph from the character map, or [`SHAPED`] when the font lacks it:
+    /// the glyphs a sequence a lookup needs may be made of.
+    nominal: [u32; COUNT],
+}
+
+/// What a lookup needs around a glyph to change it: nothing (`always`), or one of the
+/// characters `next` right after it, or one of `prev` right before it (by index, as bits).
+/// Rules without lookups to apply, which only keep later rules from matching, need nothing
+/// counted: they change nothing.
+#[derive(Clone, Copy, Default)]
+struct Need {
+    always: bool,
+    next: u128,
+    prev: u128,
+}
+
+impl Need {
+    /// Adds what a rule at the glyph needs, given the characters each of its entries can be:
+    /// those before the glyph (nearest first), the rest of its input, and those after that. A
+    /// rule with an entry no character can be never applies.
+    fn rule(&mut self, back: &[u128], input: &[u128], ahead: &[u128]) {
+        if back.iter().chain(input).chain(ahead).any(|&s| s == 0) {
+            return;
+        }
+        match (input.first().or(ahead.first()), back.first()) {
+            (Some(&n), _) => self.next |= n,
+            (None, Some(&p)) => self.prev |= p,
+            (None, None) => self.always = true,
+        }
+    }
 }
 
 impl Analysis {
-    fn new(glyphs: &[u32; COUNT]) -> Analysis {
-        let mut alphabet: Vec<u32> = glyphs.iter().copied().filter(|&g| g != SHAPED).collect();
-        alphabet.sort_unstable();
-        alphabet.dedup();
-        Analysis { alphabet }
+    /// The characters whose glyph `pick` picks.
+    fn chars(&self, mut pick: impl FnMut(u32) -> bool) -> u128 {
+        let mut set = 0;
+        for (i, &g) in self.nominal.iter().enumerate() {
+            if g != SHAPED && pick(g) {
+                set |= 1 << i;
+            }
+        }
+        set
     }
 
-    fn has(&self, g: BigEndian<GlyphId16>) -> bool {
-        self.alphabet.binary_search(&g.get().to_u32()).is_ok()
+    /// The characters each glyph of `sequence` is the glyph of.
+    fn glyphs(&self, sequence: &[BigEndian<GlyphId16>]) -> Vec<u128> {
+        sequence
+            .iter()
+            .map(|g| {
+                let g = g.get().to_u32();
+                self.chars(|n| n == g)
+            })
+            .collect()
     }
 
-    /// The classes of `class_def` the alphabet's glyphs are in.
-    fn classes(&self, class_def: &ClassDef<'_>) -> Vec<u16> {
-        let mut classes: Vec<u16> = self.alphabet.iter().map(|&g| class_def.get(GlyphId::new(g))).collect();
-        classes.sort_unstable();
-        classes.dedup();
-        classes
+    /// The characters in each class of `class_def`, by class (none in classes past the end).
+    /// One that doesn't parse puts every glyph in class 0, as the shaper reads it.
+    fn classes(&self, class_def: Result<ClassDef<'_>, ReadError>) -> Vec<u128> {
+        let Ok(class_def) = class_def else {
+            return vec![self.chars(|_| true)];
+        };
+        let mut by = Vec::new();
+        for (i, &g) in self.nominal.iter().enumerate() {
+            if g == SHAPED {
+                continue;
+            }
+            let c = usize::from(class_def.get(GlyphId::new(g)));
+            if by.len() <= c {
+                by.resize(c + 1, 0);
+            }
+            by[c] |= 1 << i;
+        }
+        by
+    }
+
+    /// The characters in each class of `sequence`, from [`Analysis::classes`].
+    fn in_classes(by: &[u128], sequence: &[BigEndian<u16>]) -> Vec<u128> {
+        sequence
+            .iter()
+            .map(|c| by.get(usize::from(c.get())).copied().unwrap_or(0))
+            .collect()
+    }
+
+    /// The characters each of `coverages` lists.
+    fn covered<'a>(
+        &self,
+        coverages: impl Iterator<Item = Result<CoverageTable<'a>, ReadError>>,
+    ) -> Result<Vec<u128>, ReadError> {
+        coverages
+            .map(|c| {
+                let c = c?;
+                Ok(self.chars(|g| c.get(GlyphId::new(g)).is_some()))
+            })
+            .collect()
     }
 
     /// Marks in `ascii` the glyphs that must go through the shaper. An error means the font
@@ -321,7 +406,10 @@ impl Analysis {
             Ok(gsub) => {
                 let lookups = gsub.lookup_list()?;
                 for i in applied(&gsub.feature_list()?, gsub.feature_variations(), features)? {
-                    self.gsub(ascii, lookups.lookups().get(i)?.subtables()?)?;
+                    let lookup = lookups.lookups().get(i)?;
+                    // Skipping base glyphs, a rule's neighbors aren't the text's.
+                    let adjacent = lookup.lookup_flag().to_bits() & 0x2 == 0;
+                    self.gsub(ascii, lookup.subtables()?, adjacent)?;
                 }
             }
             Err(ReadError::TableIsMissing(_)) => {}
@@ -343,22 +431,35 @@ impl Analysis {
         Ok(())
     }
 
-    /// Marks as shaped the glyphs `coverage` lists at whose coverage index `may` says the
-    /// lookup may apply, with printable ASCII around.
+    /// For each glyph `coverage` lists, what the lookup needs around it to change it, as `need`
+    /// says at its coverage index: marks it as shaped when nothing, else records the pairs that
+    /// may let it. Not `adjacent` (skipping base glyphs), any need marks it.
     fn mark(
         ascii: &mut Ascii,
         coverage: Result<CoverageTable<'_>, ReadError>,
-        mut may: impl FnMut(u16, GlyphId) -> Result<bool, ReadError>,
+        adjacent: bool,
+        mut need: impl FnMut(u16, GlyphId, &mut Need) -> Result<(), ReadError>,
     ) -> Result<(), ReadError> {
         let coverage = coverage?;
-        for g in &mut ascii.glyphs {
-            if *g == SHAPED {
+        for i in 0..COUNT {
+            let g = ascii.glyphs[i];
+            if g == SHAPED {
                 continue;
             }
-            if let Some(index) = coverage.get(GlyphId::new(*g))
-                && may(index, GlyphId::new(*g))?
-            {
-                *g = SHAPED;
+            let Some(index) = coverage.get(GlyphId::new(g)) else {
+                continue;
+            };
+            let mut n = Need::default();
+            need(index, GlyphId::new(g), &mut n)?;
+            if n.always || (!adjacent && (n.next | n.prev) != 0) {
+                ascii.glyphs[i] = SHAPED;
+                continue;
+            }
+            ascii.follow[i] |= n.next;
+            for (p, f) in ascii.follow.iter_mut().enumerate() {
+                if n.prev & (1 << p) != 0 {
+                    *f |= 1 << i;
+                }
             }
         }
         Ok(())
@@ -366,53 +467,55 @@ impl Analysis {
 
     /// Marks the glyphs `coverage` lists as shaped.
     fn mark_all(ascii: &mut Ascii, coverage: Result<CoverageTable<'_>, ReadError>) -> Result<(), ReadError> {
-        Self::mark(ascii, coverage, |_, _| Ok(true))
-    }
-
-    fn ligatures(&self, ascii: &mut Ascii, t: &LigatureSubstFormat1<'_>) -> Result<(), ReadError> {
-        let sets = t.ligature_sets();
-        Self::mark(ascii, t.coverage(), |index, _| {
-            for lig in sets.get(usize::from(index))?.ligatures().iter() {
-                if lig?.component_glyph_ids().iter().all(|&g| self.has(g)) {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+        Self::mark(ascii, coverage, true, |_, _, n| {
+            n.always = true;
+            Ok(())
         })
     }
 
-    /// A contextual lookup's rules may match where their input sequence can be made of the
-    /// alphabet (what's before and after is counted as matching).
-    fn context(&self, ascii: &mut Ascii, c: SequenceContext<'_>) -> Result<(), ReadError> {
+    fn ligatures(&self, ascii: &mut Ascii, t: &LigatureSubstFormat1<'_>, adjacent: bool) -> Result<(), ReadError> {
+        let sets = t.ligature_sets();
+        Self::mark(ascii, t.coverage(), adjacent, |index, _, need| {
+            for lig in sets.get(usize::from(index))?.ligatures().iter() {
+                need.rule(&[], &self.glyphs(lig?.component_glyph_ids()), &[]);
+            }
+            Ok(())
+        })
+    }
+
+    /// What a contextual lookup's rules need: their input sequence, after the glyph.
+    fn context(&self, ascii: &mut Ascii, c: SequenceContext<'_>, adjacent: bool) -> Result<(), ReadError> {
         match c {
             SequenceContext::Format1(t) => {
                 let sets = t.seq_rule_sets();
-                Self::mark(ascii, t.coverage(), |index, _| {
+                Self::mark(ascii, t.coverage(), adjacent, |index, _, need| {
                     let Some(set) = sets.get(usize::from(index)) else {
-                        return Ok(false);
+                        return Ok(());
                     };
                     for rule in set?.seq_rules().iter() {
-                        if rule?.input_sequence().iter().all(|&g| self.has(g)) {
-                            return Ok(true);
+                        let rule = rule?;
+                        if !rule.seq_lookup_records().is_empty() {
+                            need.rule(&[], &self.glyphs(rule.input_sequence()), &[]);
                         }
                     }
-                    Ok(false)
+                    Ok(())
                 })
             }
             SequenceContext::Format2(t) => {
                 let class_def = t.class_def()?;
-                let present = self.classes(&class_def);
+                let by = self.classes(Ok(class_def.clone()));
                 let sets = t.class_seq_rule_sets();
-                Self::mark(ascii, t.coverage(), |_, g| {
+                Self::mark(ascii, t.coverage(), adjacent, |_, g, need| {
                     let Some(set) = sets.get(usize::from(class_def.get(g))) else {
-                        return Ok(false);
+                        return Ok(());
                     };
                     for rule in set?.class_seq_rules().iter() {
-                        if rule?.input_sequence().iter().all(|c| present.contains(&c.get())) {
-                            return Ok(true);
+                        let rule = rule?;
+                        if !rule.seq_lookup_records().is_empty() {
+                            need.rule(&[], &Self::in_classes(&by, rule.input_sequence()), &[]);
                         }
                     }
-                    Ok(false)
+                    Ok(())
                 })
             }
             SequenceContext::Format3(t) => {
@@ -420,74 +523,90 @@ impl Analysis {
                 let Some(first) = coverages.next() else {
                     return Ok(());
                 };
-                if self.all_meet(coverages)? {
-                    Self::mark_all(ascii, first)?;
+                if t.seq_lookup_records().is_empty() {
+                    return Ok(());
                 }
-                Ok(())
+                let mut want = Need::default();
+                want.rule(&[], &self.covered(coverages)?, &[]);
+                Self::mark(ascii, first, adjacent, |_, _, n| {
+                    *n = want;
+                    Ok(())
+                })
             }
         }
     }
 
-    fn chain(&self, ascii: &mut Ascii, c: ChainedSequenceContext<'_>) -> Result<(), ReadError> {
+    /// What a chained contextual lookup's rules need: their backtrack, input and lookahead
+    /// sequences around the glyph.
+    fn chain(&self, ascii: &mut Ascii, c: ChainedSequenceContext<'_>, adjacent: bool) -> Result<(), ReadError> {
         match c {
             ChainedSequenceContext::Format1(t) => {
                 let sets = t.chained_seq_rule_sets();
-                Self::mark(ascii, t.coverage(), |index, _| {
+                Self::mark(ascii, t.coverage(), adjacent, |index, _, need| {
                     let Some(set) = sets.get(usize::from(index)) else {
-                        return Ok(false);
+                        return Ok(());
                     };
                     for rule in set?.chained_seq_rules().iter() {
-                        if rule?.input_sequence().iter().all(|&g| self.has(g)) {
-                            return Ok(true);
+                        let rule = rule?;
+                        if rule.seq_lookup_records().is_empty() {
+                            continue;
                         }
+                        need.rule(
+                            &self.glyphs(rule.backtrack_sequence()),
+                            &self.glyphs(rule.input_sequence()),
+                            &self.glyphs(rule.lookahead_sequence()),
+                        );
                     }
-                    Ok(false)
+                    Ok(())
                 })
             }
             ChainedSequenceContext::Format2(t) => {
                 let class_def = t.input_class_def()?;
-                let present = self.classes(&class_def);
+                let input = self.classes(Ok(class_def.clone()));
+                let back = self.classes(t.backtrack_class_def());
+                let ahead = self.classes(t.lookahead_class_def());
                 let sets = t.chained_class_seq_rule_sets();
-                Self::mark(ascii, t.coverage(), |_, g| {
+                Self::mark(ascii, t.coverage(), adjacent, |_, g, need| {
                     let Some(set) = sets.get(usize::from(class_def.get(g))) else {
-                        return Ok(false);
+                        return Ok(());
                     };
                     for rule in set?.chained_class_seq_rules().iter() {
-                        if rule?.input_sequence().iter().all(|c| present.contains(&c.get())) {
-                            return Ok(true);
+                        let rule = rule?;
+                        if rule.seq_lookup_records().is_empty() {
+                            continue;
                         }
+                        need.rule(
+                            &Self::in_classes(&back, rule.backtrack_sequence()),
+                            &Self::in_classes(&input, rule.input_sequence()),
+                            &Self::in_classes(&ahead, rule.lookahead_sequence()),
+                        );
                     }
-                    Ok(false)
+                    Ok(())
                 })
             }
             ChainedSequenceContext::Format3(t) => {
-                let mut coverages = t.input_coverages().iter();
-                let Some(first) = coverages.next() else {
+                let mut input = t.input_coverages().iter();
+                let Some(first) = input.next() else {
                     return Ok(());
                 };
-                if self.all_meet(coverages)? {
-                    Self::mark_all(ascii, first)?;
+                if t.seq_lookup_records().is_empty() {
+                    return Ok(());
                 }
-                Ok(())
+                let mut want = Need::default();
+                want.rule(
+                    &self.covered(t.backtrack_coverages().iter())?,
+                    &self.covered(input)?,
+                    &self.covered(t.lookahead_coverages().iter())?,
+                );
+                Self::mark(ascii, first, adjacent, |_, _, n| {
+                    *n = want;
+                    Ok(())
+                })
             }
         }
     }
 
-    /// Whether every one of `coverages` lists a glyph of the alphabet.
-    fn all_meet<'a>(
-        &self,
-        coverages: impl Iterator<Item = Result<CoverageTable<'a>, ReadError>>,
-    ) -> Result<bool, ReadError> {
-        for c in coverages {
-            let c = c?;
-            if !self.alphabet.iter().any(|&g| c.get(GlyphId::new(g)).is_some()) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    fn gsub(&self, ascii: &mut Ascii, subtables: SubstitutionSubtables<'_>) -> Result<(), ReadError> {
+    fn gsub(&self, ascii: &mut Ascii, subtables: SubstitutionSubtables<'_>, adjacent: bool) -> Result<(), ReadError> {
         match subtables {
             SubstitutionSubtables::Single(s) => s.iter().try_for_each(|t| match t? {
                 SingleSubst::Format1(t) => Self::mark_all(ascii, t.coverage()),
@@ -495,9 +614,9 @@ impl Analysis {
             }),
             SubstitutionSubtables::Multiple(s) => s.iter().try_for_each(|t| Self::mark_all(ascii, t?.coverage())),
             SubstitutionSubtables::Alternate(s) => s.iter().try_for_each(|t| Self::mark_all(ascii, t?.coverage())),
-            SubstitutionSubtables::Ligature(s) => s.iter().try_for_each(|t| self.ligatures(ascii, &t?)),
-            SubstitutionSubtables::Contextual(s) => s.iter().try_for_each(|t| self.context(ascii, t?)),
-            SubstitutionSubtables::ChainContextual(s) => s.iter().try_for_each(|t| self.chain(ascii, t?)),
+            SubstitutionSubtables::Ligature(s) => s.iter().try_for_each(|t| self.ligatures(ascii, &t?, adjacent)),
+            SubstitutionSubtables::Contextual(s) => s.iter().try_for_each(|t| self.context(ascii, t?, adjacent)),
+            SubstitutionSubtables::ChainContextual(s) => s.iter().try_for_each(|t| self.chain(ascii, t?, adjacent)),
             SubstitutionSubtables::Reverse(s) => s.iter().try_for_each(|t| Self::mark_all(ascii, t?.coverage())),
             SubstitutionSubtables::EmptyExtension => Ok(()),
         }
@@ -531,8 +650,8 @@ impl Analysis {
             PositionSubtables::MarkToBase(s) => s.iter().try_for_each(|t| Self::mark_all(ascii, t?.mark_coverage())),
             PositionSubtables::MarkToLig(s) => s.iter().try_for_each(|t| Self::mark_all(ascii, t?.mark_coverage())),
             PositionSubtables::MarkToMark(s) => s.iter().try_for_each(|t| Self::mark_all(ascii, t?.mark1_coverage())),
-            PositionSubtables::Contextual(s) => s.iter().try_for_each(|t| self.context(ascii, t?)),
-            PositionSubtables::ChainContextual(s) => s.iter().try_for_each(|t| self.chain(ascii, t?)),
+            PositionSubtables::Contextual(s) => s.iter().try_for_each(|t| self.context(ascii, t?, !skips_bases)),
+            PositionSubtables::ChainContextual(s) => s.iter().try_for_each(|t| self.chain(ascii, t?, !skips_bases)),
             PositionSubtables::EmptyExtension => Ok(()),
         }
     }
@@ -661,8 +780,66 @@ mod tests {
                 }
             }
         }
-        // In Inter, letters (but i and j), digits and most punctuation take the shortcut.
+        // In Inter, letters, digits and most punctuation take the shortcut.
         assert!(fast * 3 > all, "the shortcut applied to {fast} of {all}");
+    }
+
+    /// Text where a ligature or a contextual rule could start, or not quite, shapes as HarfRust
+    /// does: every sequence of up to four of the characters Inter's arrows, case and composition
+    /// rules are made of. Letters that only change before a combining mark (i and j) take the
+    /// shortcut, and so do the characters of a ligature apart.
+    #[test]
+    fn ascii_near_rules_shapes_as_harfrust_does() {
+        let fonts = [font(0, "Inter-Regular.otf"), font(1, "InterVariable-Latin.ttf")];
+        let chars: Vec<char> = "-<>=:(A1ij".chars().collect();
+        let mut texts: Vec<String> = vec![String::new()];
+        let mut level = texts.clone();
+        for _ in 0..4 {
+            level = level
+                .iter()
+                .flat_map(|t| chars.iter().map(move |c| format!("{t}{c}")))
+                .collect();
+            texts.extend(level.iter().cloned());
+        }
+        for features in [&[][..], &["-calt"][..], &["case"][..]] {
+            let mut shaper = Shaper::new();
+            shaper.features = features.iter().map(|f| f.parse().unwrap()).collect();
+            for f in &fonts {
+                for t in &texts {
+                    let n = t.len();
+                    let (mut got, mut want) = (Vec::new(), Vec::new());
+                    let end = shaper.shape_piece(f, t, 0..n, 0..n, false, None, 0.5, &mut got);
+                    let want_end = shaper.shape_harfrust(f, t, 0..n, 0..n, false, None, 0.5, &mut want);
+                    assert_eq!((got, end), (want, want_end), "{t:?}, font {}, {features:?}", f.id);
+                }
+                if features.is_empty() {
+                    let ascii = shaper.ascii(f);
+                    let fast = |t: &str| {
+                        ascii
+                            .unmeasured(t.as_bytes(), AsciiScript::of(None, t.as_bytes()).unwrap())
+                            .is_ok()
+                    };
+                    for t in [
+                        "ij",
+                        "jinx",
+                        "Metric 12",
+                        "x-y",
+                        "a=b",
+                        "(x)",
+                        "a:b",
+                        "a<b",
+                        "-",
+                        "e-mail",
+                    ] {
+                        assert!(fast(t), "{t:?} takes the shortcut, font {}", f.id);
+                    }
+                    // An arrow, a colon between figures and parentheses around capitals change.
+                    for t in ["x->y", "1:2", "(A)"] {
+                        assert!(!fast(t), "{t:?} goes through the shaper, font {}", f.id);
+                    }
+                }
+            }
+        }
     }
 
     /// The pairs learned from how whole texts shape are the pairs as they shape alone, in the
@@ -677,6 +854,8 @@ mod tests {
             "AVATAR Toyota WAVE Yo, To. Te Tr",
             "Total: $1,234.56 (12.5%) -> 99 / 100",
             "L12 Open Card 1499 AV To Ty Yo Wa LT",
+            // Figures and spaces change with tabular figures on.
+            "AVATARToyotaWAVEYoToTeTrLTWa",
         ];
         for features in [&[][..], &["tnum"][..]] {
             let features: Vec<Feature> = features.iter().map(|f| f.parse().unwrap()).collect();
@@ -696,7 +875,11 @@ mod tests {
                         }
                         let k = |w: &[u8]| usize::from(w[0] - FIRST) * COUNT + usize::from(w[1] - FIRST);
                         let whole = &shaper.ascii(f).pairs[s as usize];
-                        for w in t.as_bytes().windows(2).filter(|w| whole[k(w)] != UNKNOWN) {
+                        for w in t
+                            .as_bytes()
+                            .windows(2)
+                            .filter(|w| whole.get(k(w)).is_some_and(|&p| p != UNKNOWN))
+                        {
                             let pair = std::str::from_utf8(w).unwrap();
                             assert_eq!(
                                 whole[k(w)],
