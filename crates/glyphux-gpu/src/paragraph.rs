@@ -220,13 +220,16 @@ fn lay_out(
         return;
     }
     let mut scratch = std::mem::take(&mut shaper.paragraph);
-    let mut top = 0.0f32;
-    let mut start = 0;
-    for para in text.split('\n') {
-        let range = start..start + para.len();
-        start = range.end + 1;
-        top = layout_paragraph(shaper, &mut scratch, input, range, &mut can_draw, top, out);
-    }
+    let top = simple_ascii(shaper, &mut scratch, input, &mut can_draw, out).unwrap_or_else(|| {
+        let mut top = 0.0f32;
+        let mut start = 0;
+        for para in text.split('\n') {
+            let range = start..start + para.len();
+            start = range.end + 1;
+            top = layout_paragraph(shaper, &mut scratch, input, range, &mut can_draw, top, out);
+        }
+        top
+    });
     shaper.paragraph = scratch;
     out.height = top;
     let widest = out.lines.iter().map(|l| l.width).fold(0.0, f32::max);
@@ -245,6 +248,87 @@ fn lay_out(
             line.x += shift;
         }
     }
+}
+
+/// The usual label or number, laid out as [`layout_paragraph`] would but without its runs, items and line
+/// breaking: one span, printable ASCII its first font draws, on one line, shaped by the [`crate::ascii`]
+/// shortcut with every pair already measured. Returns the bottom of the line, or `None`, with nothing laid out,
+/// when the text isn't that.
+fn simple_ascii(
+    shaper: &mut Shaper,
+    sc: &mut Scratch,
+    input: &Input<'_>,
+    can_draw: &mut impl FnMut(&ShapingFont, char) -> bool,
+    out: &mut Paragraphs,
+) -> Option<f32> {
+    let Input {
+        text,
+        spans,
+        fonts,
+        style,
+        shortcuts,
+    } = *input;
+    let [span] = spans else { return None };
+    if !shortcuts
+        || text.is_empty()
+        || style.base_rtl == Some(true)
+        || span.range.start > 0
+        || span.range.end < text.len()
+        || !text.bytes().all(|b| (b' '..=b'~').contains(&b))
+    {
+        return None;
+    }
+    let font = *fonts[span.fonts.min(fonts.len() - 1)].first()?;
+    // Every character in the first font is one run of it (see `split_runs_into`), and with no character that
+    // could be right to left, one left-to-right run at level 0.
+    if !text.chars().all(|c| can_draw(font, c)) {
+        return None;
+    }
+    sc.measured.clear();
+    shaper.shape_ascii_measured(font, text, &mut sc.measured)?;
+    // One glyph per byte, so these are the per-byte advances the general path adds up.
+    let size = span.size;
+    let width = style.width.filter(|_| style.wrap).unwrap_or(f32::INFINITY);
+    let fits = width == f32::INFINITY
+        || sc
+            .measured
+            .iter()
+            .map(|g| g.advance * size)
+            .filter(|&a| a > 0.0)
+            .sum::<f32>()
+            <= width;
+    if !fits {
+        return None;
+    }
+    let item = Item {
+        range: 0..text.len(),
+        span: 0,
+        font: 0,
+    };
+    let pen = place(out, &sc.measured, &item, span, fonts.len(), 0.0, 0);
+    let (a, d, h) = line_metrics(font, size, style.line_spacing);
+    let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
+    let hang = sc.measured[text.trim_end_matches(char::is_whitespace).len()..]
+        .iter()
+        .map(|g| g.advance * size)
+        .sum::<f32>();
+    let top = 0.0f32;
+    let height = 0.0f32.max(h).max(ascent + descent);
+    let baseline = top + 0.5 * (height - ascent - descent) + ascent;
+    for g in &mut out.glyphs {
+        g.y += baseline;
+    }
+    out.lines.push(LaidLine {
+        range: 0..text.len(),
+        glyphs: 0..out.glyphs.len(),
+        x: 0.0,
+        width: (pen - hang).max(0.0),
+        top,
+        baseline,
+        height,
+        rtl: false,
+    });
+    Some(top + height)
 }
 
 /// The span that styles byte `i`.
@@ -575,6 +659,48 @@ mod tests {
         ShapingFont::new(id, Arc::new(std::fs::read(path).unwrap()), 0).unwrap()
     }
 
+    /// A one-span ASCII label takes [`simple_ascii`] once its pairs are measured, and text it
+    /// can't take (a line break, a second span, a wrap) goes the general way.
+    #[test]
+    fn ascii_labels_skip_the_general_path() {
+        let latin = font(0, "InterVariable-Latin.ttf");
+        let list: &[&ShapingFont] = &[&latin];
+        let fonts: &[&[&ShapingFont]] = &[list];
+        let mut shaper = Shaper::new();
+        let mut out = Paragraphs::default();
+        let mut sc = Scratch::default();
+        let style = ParagraphStyle::default();
+        let span = |range: Range<usize>| Span {
+            range,
+            fonts: 0,
+            size: 13.0,
+            style: 0,
+        };
+        let mut simple = |text: &str, spans: &[Span], style: &ParagraphStyle| {
+            let input = Input {
+                text,
+                spans,
+                fonts,
+                style,
+                shortcuts: true,
+            };
+            lay_out(&mut shaper, &input, ShapingFont::has_glyph, &mut out);
+            out.glyphs.clear();
+            out.lines.clear();
+            simple_ascii(&mut shaper, &mut sc, &input, &mut ShapingFont::has_glyph, &mut out).is_some()
+        };
+        assert!(simple("1234.56", &[span(0..7)], &style));
+        assert!(simple("AVATAR To.", &[span(0..10)], &style));
+        assert!(!simple("two\nlines", &[span(0..9)], &style));
+        assert!(!simple("caf\u{e9}", &[span(0..5)], &style));
+        assert!(!simple("split", &[span(0..2), span(2..5)], &style));
+        let narrow = ParagraphStyle {
+            width: Some(10.0),
+            ..Default::default()
+        };
+        assert!(!simple("too wide to fit", &[span(0..15)], &narrow));
+    }
+
     /// The shortcuts (glyphs reused from measuring, no bidi analysis for left-to-right text)
     /// lay out exactly what the general path does, with one shaper reused throughout.
     #[test]
@@ -590,6 +716,10 @@ mod tests {
             "A paragraph long enough to wrap onto more than one line at a narrow width.",
             "office affine fi fl ffi: ligatures and kerning AV To",
             "trailing spaces   ",
+            "1234.56",
+            "AVATAR To. x-y",
+            "   ",
+            "Wave 7: 99.5% ",
             "  leading spaces",
             "two\nparagraphs\n\nwith an empty one",
             "abc تكبير def",

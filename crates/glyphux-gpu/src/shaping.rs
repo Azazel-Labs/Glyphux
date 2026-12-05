@@ -465,6 +465,34 @@ impl Shaper {
         self.shape_harfrust(font, text, range, context, rtl, script, pen, out)
     }
 
+    /// Shapes all of `text` left to right from pen position 0, as [`Shaper::shape_piece`] does in the script
+    /// [`Shaper::script_runs`] gives it, when that's the [`crate::ascii`] shortcut with every pair it has already
+    /// measured: printable ASCII only. Returns the pen position after it, or `None`, with `out` as it was, when it
+    /// would take any other way.
+    pub(crate) fn shape_ascii_measured(
+        &mut self,
+        font: &ShapingFont,
+        text: &str,
+        out: &mut Vec<ShapedGlyph>,
+    ) -> Option<f32> {
+        let global = |f: &Feature| f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END;
+        if !self.features.iter().all(global) {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        // ASCII is Latin from its first letter on, and has no script without one.
+        let s = AsciiScript::of(None, bytes)?;
+        let i = self.ascii_index(font);
+        match self.ascii[i].1.unmeasured(bytes, s) {
+            Ok(None) => Some(
+                self.ascii[i]
+                    .1
+                    .shape(text, 0..text.len(), s, 1.0 / font.units_per_em, 0.0, out),
+            ),
+            _ => None,
+        }
+    }
+
     /// [`Shaper::shape_piece`] through HarfRust, always.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_harfrust(
