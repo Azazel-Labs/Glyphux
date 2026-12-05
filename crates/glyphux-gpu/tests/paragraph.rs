@@ -24,6 +24,7 @@ fn one(text: &str, size: f32) -> Vec<Span> {
         fonts: 0,
         size,
         style: 0,
+        letter_spacing: 0.0,
     }]
 }
 
@@ -76,12 +77,14 @@ fn mixed_sizes_share_a_line() {
             fonts: 0,
             size: 10.0,
             style: 1,
+            letter_spacing: 0.0,
         },
         Span {
             range: 6..9,
             fonts: 0,
             size: 40.0,
             style: 2,
+            letter_spacing: 0.0,
         },
     ];
     let p = lay(text, &spans, ParagraphStyle::default());

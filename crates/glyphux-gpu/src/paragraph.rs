@@ -35,6 +35,17 @@ pub struct Span {
     pub size: f32,
     /// Carried to the span's glyphs: the caller's style (colors, effects, links...).
     pub style: u32,
+    /// Pixels added after each cluster (CSS `letter-spacing`), in its glyphs' advance; may be negative.
+    pub letter_spacing: f32,
+}
+
+/// The spacing after glyph `i` of a piece's `glyphs`: `spacing` when it ends its cluster, else none.
+fn spacing_after(glyphs: &[ShapedGlyph], i: usize, spacing: f32) -> f32 {
+    if spacing != 0.0 && glyphs.get(i + 1).is_none_or(|n| n.cluster != glyphs[i].cluster) {
+        spacing
+    } else {
+        0.0
+    }
 }
 
 /// How the paragraphs are set.
@@ -286,14 +297,14 @@ fn simple_ascii(
     }
     sc.measured.clear();
     shaper.shape_ascii_measured(font, text, &mut sc.measured)?;
-    // One glyph per byte, so these are the per-byte advances the general path adds up.
-    let size = span.size;
+    // One glyph per byte, each its own cluster, so these are the per-byte advances the general path adds up.
+    let (size, spacing) = (span.size, span.letter_spacing);
     let width = style.width.filter(|_| style.wrap).unwrap_or(f32::INFINITY);
     let fits = width == f32::INFINITY
         || sc
             .measured
             .iter()
-            .map(|g| g.advance * size)
+            .map(|g| g.advance * size + spacing)
             .filter(|&a| a > 0.0)
             .sum::<f32>()
             <= width;
@@ -310,7 +321,7 @@ fn simple_ascii(
     let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
     let hang = sc.measured[text.trim_end_matches(char::is_whitespace).len()..]
         .iter()
-        .map(|g| g.advance * size)
+        .map(|g| g.advance * size + spacing)
         .sum::<f32>();
     let top = 0.0f32;
     let height = 0.0f32.max(h).max(ascent + descent);
@@ -407,7 +418,8 @@ fn wrap_ascii(
     let span = &spans[0];
     let size = span.size;
     sc.advance.clear();
-    sc.advance.extend(sc.measured.iter().map(|g| g.advance * size));
+    sc.advance
+        .extend(sc.measured.iter().map(|g| g.advance * size + span.letter_spacing));
     sc.advance.push(0.0);
     break_lines(t, &sc.advance, width, false, &mut sc.lines);
     let (a, d, h) = line_metrics(font, size, style.line_spacing);
@@ -554,15 +566,16 @@ fn layout_paragraph(
     sc.segments.clear();
     for (k, item) in sc.items.iter().enumerate() {
         let font = fonts[spans[item.span].fonts.min(fonts.len() - 1)][item.font];
-        let size = spans[item.span].size;
+        let (size, spacing) = (spans[item.span].size, spans[item.span].letter_spacing);
         let local = item.range.start - para.start..item.range.end - para.start;
         shaper.script_runs_into(t, local, &mut sc.scripts);
         for (piece, script) in sc.scripts.iter().cloned() {
             let first = sc.measured.len();
             let rtl = level_rtl(piece.start);
             shaper.shape_piece(font, t, piece, 0..t.len(), rtl, script, 0.0, &mut sc.measured);
-            for g in &sc.measured[first..] {
-                sc.advance[g.cluster as usize] += g.advance * size;
+            let piece = &sc.measured[first..];
+            for (i, g) in piece.iter().enumerate() {
+                sc.advance[g.cluster as usize] += g.advance * size + spacing_after(piece, i, spacing);
             }
             sc.segments.push((first..sc.measured.len(), k));
         }
@@ -681,8 +694,8 @@ fn layout_paragraph(
 /// Characters that end a line wherever they are (UAX #14 classes BK, CR, LF and NL).
 const MANDATORY: [char; 7] = ['\n', '\r', '\u{B}', '\u{C}', '\u{85}', '\u{2028}', '\u{2029}'];
 
-/// Appends a piece's shaped glyphs (em) to `out` at `pen` (pixels), in `item`'s span, and returns the pen
-/// after them.
+/// Appends a piece's shaped glyphs (em) to `out` at `pen` (pixels), in `item`'s span, with its letter spacing
+/// after each cluster, and returns the pen after them.
 fn place(
     out: &mut Paragraphs,
     glyphs: &[ShapedGlyph],
@@ -692,22 +705,24 @@ fn place(
     pen: f32,
     para_start: usize,
 ) -> f32 {
-    let mut advance = 0.0;
-    for g in glyphs {
+    let (mut advance, mut spaced) = (0.0, 0.0);
+    for (i, g) in glyphs.iter().enumerate() {
+        let spacing = spacing_after(glyphs, i, span.letter_spacing);
         out.glyphs.push(LaidGlyph {
             fonts: span.fonts.min(font_lists - 1),
             font: item.font,
             glyph: g.glyph,
-            x: pen + g.x * span.size,
+            x: pen + g.x * span.size + spaced,
             y: -g.y * span.size,
-            advance: g.advance * span.size,
+            advance: g.advance * span.size + spacing,
             size: span.size,
             style: span.style,
             cluster: para_start + g.cluster as usize,
         });
         advance += g.advance;
+        spaced += spacing;
     }
-    pen + advance * span.size
+    pen + advance * span.size + spaced
 }
 
 /// Ascent, descent (positive, below the baseline) and line box height of a font at `size`.
@@ -753,6 +768,7 @@ mod tests {
             fonts: 0,
             size: 13.0,
             style: 0,
+            letter_spacing: 0.0,
         };
         let mut simple = |text: &str, spans: &[Span], style: &ParagraphStyle| {
             let input = Input {
@@ -800,12 +816,13 @@ mod tests {
             "  lead and trail  ",
         ];
         let mut wrapped = 0;
-        for text in texts {
+        for (text, letter_spacing) in texts.into_iter().flat_map(|t| [(t, 0.0), (t, 1.5), (t, -0.75)]) {
             let spans = [Span {
                 range: 0..text.len(),
                 fonts: 0,
                 size: 15.0,
                 style: 0,
+                letter_spacing,
             }];
             for w in (2..240).step_by(3) {
                 let style = ParagraphStyle {
@@ -822,7 +839,7 @@ mod tests {
                 let (mut slow, mut fast) = (Paragraphs::default(), Paragraphs::default());
                 lay_out(&mut shaper, &input(false), ShapingFont::has_glyph, &mut slow);
                 lay_out(&mut shaper, &input(true), ShapingFont::has_glyph, &mut fast);
-                assert_eq!(fast, slow, "{text:?} at {w}");
+                assert_eq!(fast, slow, "{text:?} at {w}, spaced {letter_spacing}");
                 fast.glyphs.clear();
                 fast.lines.clear();
                 let taken = simple_ascii(
@@ -837,7 +854,68 @@ mod tests {
                 }
             }
         }
-        assert!(wrapped > 100, "{wrapped}");
+        assert!(wrapped > 300, "{wrapped}");
+    }
+
+    /// Letter spacing goes after each cluster, once for a ligature or a letter with its marks, and moves
+    /// every glyph after it; trailing spaces hang with their spacing.
+    #[test]
+    fn letter_spacing_goes_after_each_cluster() {
+        let latin = font(0, "InterVariable-Latin.ttf");
+        let devanagari = font(1, "NotoSansDevanagari-Subset.ttf");
+        let list: &[&ShapingFont] = &[&latin, &devanagari];
+        let fonts: &[&[&ShapingFont]] = &[list];
+        let mut shaper = Shaper::new();
+        for text in [
+            "Hello",
+            "office affine",
+            "hi  ",
+            "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
+            "1234.5",
+        ] {
+            let lay = |shaper: &mut Shaper, letter_spacing| {
+                let spans = [Span {
+                    range: 0..text.len(),
+                    fonts: 0,
+                    size: 16.0,
+                    style: 0,
+                    letter_spacing,
+                }];
+                layout(
+                    shaper,
+                    text,
+                    &spans,
+                    fonts,
+                    &ParagraphStyle::default(),
+                    ShapingFont::has_glyph,
+                )
+            };
+            let (plain, spaced) = (lay(&mut shaper, 0.0), lay(&mut shaper, 3.0));
+            assert_eq!(plain.glyphs.len(), spaced.glyphs.len(), "{text:?}");
+            let mut clusters = 0;
+            for (i, (p, s)) in plain.glyphs.iter().zip(&spaced.glyphs).enumerate() {
+                assert!((s.x - p.x - 3.0 * clusters as f32).abs() < 1e-3, "{text:?} glyph {i}");
+                let ends = plain.glyphs.get(i + 1).is_none_or(|n| n.cluster != p.cluster);
+                let added = s.advance - p.advance;
+                assert!(
+                    (added - if ends { 3.0 } else { 0.0 }).abs() < 1e-3,
+                    "{text:?} glyph {i}: {added}"
+                );
+                clusters += ends as usize;
+            }
+            let trailing = text.len() - text.trim_end().len();
+            let grown = spaced.lines[0].width - plain.lines[0].width;
+            assert!(
+                (grown - 3.0 * (clusters - trailing) as f32).abs() < 1e-3,
+                "{text:?}: {grown}"
+            );
+            if !text.is_ascii() {
+                assert!(
+                    clusters < text.chars().count(),
+                    "a letter with its marks is one cluster"
+                );
+            }
+        }
     }
 
     /// The shortcuts (glyphs reused from measuring, no bidi analysis for left-to-right text)
@@ -905,15 +983,21 @@ mod tests {
                 .rev()
                 .find(|&i| text.is_char_boundary(i))
                 .unwrap_or(0);
-            let span = |range: Range<usize>, fonts, size, style| Span {
+            let span = |range: Range<usize>, fonts, size, style, letter_spacing| Span {
                 range,
                 fonts,
                 size,
                 style,
+                letter_spacing,
             };
             let spans_sets = [
-                vec![span(0..text.len(), 0, 16.0, 0)],
-                vec![span(0..half, 0, 14.0, 1), span(half..text.len(), 1, 22.0, 2)],
+                vec![span(0..text.len(), 0, 16.0, 0, 0.0)],
+                vec![span(0..half, 0, 14.0, 1, 0.0), span(half..text.len(), 1, 22.0, 2, 0.0)],
+                vec![span(0..text.len(), 0, 16.0, 0, 2.0)],
+                vec![
+                    span(0..half, 0, 14.0, 1, 1.25),
+                    span(half..text.len(), 1, 22.0, 2, -0.5),
+                ],
             ];
             for spans in &spans_sets {
                 for style in &styles {

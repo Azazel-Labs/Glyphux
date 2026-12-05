@@ -312,6 +312,7 @@ pub fn rich_content(
             fonts: set,
             size: a.size.unwrap_or(size).max(0.01),
             style: (out.styles.len() - 1) as u32,
+            letter_spacing: 0.0,
         });
     }
     out

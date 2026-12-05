@@ -358,6 +358,7 @@ impl GlyphuxLabel3D {
                         fonts: 0,
                         size,
                         style: 0,
+                        letter_spacing: 0.0,
                     }];
                     core.layout(s, &text, &spans, vec![fonts], vec![style.clone()], &paragraph);
                 }

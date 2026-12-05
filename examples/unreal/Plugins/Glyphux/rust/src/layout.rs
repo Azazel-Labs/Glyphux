@@ -352,6 +352,7 @@ pub fn rich_content(
             fonts: set,
             size: a.size.unwrap_or(size).max(0.01),
             style: (out.styles.len() - 1) as u32,
+            letter_spacing: 0.0,
         });
     }
     out
@@ -366,6 +367,7 @@ pub fn plain_content(text: &str, font: Obj<FontFace>, wght: Option<f32>, style: 
             fonts: 0,
             size: size.max(0.01),
             style: 0,
+            letter_spacing: 0.0,
         }],
         fonts: vec![(font, wght.map(f32::to_bits))],
         styles: vec![style.clone()],
