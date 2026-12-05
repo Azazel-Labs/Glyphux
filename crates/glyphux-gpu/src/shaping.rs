@@ -493,6 +493,20 @@ impl Shaper {
         }
     }
 
+    /// Whether [`Shaper::shape_piece`] shapes `text`, printable ASCII, left to right in `script` through the
+    /// [`crate::ascii`] shortcut with every pair it needs already measured.
+    pub(crate) fn ascii_measured(&mut self, font: &ShapingFont, script: Option<harfrust::Script>, text: &[u8]) -> bool {
+        let global = |f: &Feature| f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END;
+        if !self.features.iter().all(global) {
+            return false;
+        }
+        let Some(s) = AsciiScript::of(script, text) else {
+            return false;
+        };
+        let i = self.ascii_index(font);
+        matches!(self.ascii[i].1.unmeasured(text, s), Ok(None))
+    }
+
     /// [`Shaper::shape_piece`] through HarfRust, always.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_harfrust(

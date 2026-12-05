@@ -297,14 +297,14 @@ fn simple_ascii(
             .filter(|&a| a > 0.0)
             .sum::<f32>()
             <= width;
-    if !fits {
-        return None;
-    }
     let item = Item {
         range: 0..text.len(),
         span: 0,
         font: 0,
     };
+    if !fits {
+        return wrap_ascii(shaper, sc, input, &item, font, width, out);
+    }
     let pen = place(out, &sc.measured, &item, span, fonts.len(), 0.0, 0);
     let (a, d, h) = line_metrics(font, size, style.line_spacing);
     let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
@@ -329,6 +329,133 @@ fn simple_ascii(
         rtl: false,
     });
     Some(top + height)
+}
+
+/// Breaks paragraph `t` into lines greedily at `width`, from each byte's advance (pixels), into `lines`:
+/// at its break opportunities, or between clusters inside a word wider than the line. `unbroken` says it fits
+/// on one line with no mandatory break, so its opportunities aren't looked for.
+fn break_lines(t: &str, advance: &[f32], width: f32, unbroken: bool, lines: &mut Vec<Range<usize>>) {
+    lines.clear();
+    let mut line_start = 0;
+    let mut line_width = 0.0f32;
+    let mut prev = 0;
+    let seg_width = |r: Range<usize>| -> f32 { advance[r].iter().sum() };
+    let trailing_space = |r: Range<usize>| -> f32 {
+        let s = &t[r.clone()];
+        let trimmed = s.trim_end_matches(char::is_whitespace);
+        seg_width(r.start + trimmed.len()..r.end)
+    };
+    let breaks = (!unbroken).then(|| linebreaks(t)).into_iter().flatten();
+    for (bo, kind) in breaks {
+        let seg = prev..bo;
+        let w = seg_width(seg.clone());
+        let visible = w - trailing_space(seg.clone());
+        if line_width + visible > width && line_width > 0.0 {
+            lines.push(line_start..prev);
+            line_start = prev;
+            line_width = 0.0;
+        }
+        if visible > width && line_width == 0.0 {
+            // A word wider than the line: break between its clusters.
+            let mut x = 0.0;
+            let mut cut = seg.start;
+            for (o, _) in t[seg.clone()].char_indices() {
+                let o = seg.start + o;
+                if x + advance[o] > width && o > cut {
+                    lines.push(line_start..o);
+                    line_start = o;
+                    cut = o;
+                    x = 0.0;
+                }
+                x += advance[o];
+            }
+            line_width = x;
+        } else {
+            line_width += w;
+        }
+        prev = bo;
+        if kind == BreakOpportunity::Mandatory && bo < t.len() {
+            lines.push(line_start..bo);
+            line_start = bo;
+            line_width = 0.0;
+        }
+    }
+    if line_start < t.len() || lines.is_empty() {
+        lines.push(line_start..t.len());
+    }
+}
+
+/// [`simple_ascii`] for text wider than its line: its lines broken and shaped as [`layout_paragraph`]
+/// breaks and shapes them, from the advances [`simple_ascii`] measured, without its items, runs and bidi
+/// analysis. Returns `None`, with `out` empty, when a line shapes any other way.
+fn wrap_ascii(
+    shaper: &mut Shaper,
+    sc: &mut Scratch,
+    input: &Input<'_>,
+    item: &Item,
+    font: &ShapingFont,
+    width: f32,
+    out: &mut Paragraphs,
+) -> Option<f32> {
+    let Input {
+        text: t,
+        spans,
+        fonts,
+        style,
+        ..
+    } = *input;
+    let span = &spans[0];
+    let size = span.size;
+    sc.advance.clear();
+    sc.advance.extend(sc.measured.iter().map(|g| g.advance * size));
+    sc.advance.push(0.0);
+    break_lines(t, &sc.advance, width, false, &mut sc.lines);
+    let (a, d, h) = line_metrics(font, size, style.line_spacing);
+    let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
+    let height = 0.0f32.max(h).max(ascent + descent);
+    let leading = 0.5 * (height - ascent - descent);
+    let mut top = 0.0f32;
+    for line in sc.lines.iter().cloned() {
+        let first = out.glyphs.len();
+        let mut pen = 0.0f32;
+        if line == (0..t.len()) {
+            // On one line, it's shaped as it was measured.
+            pen = place(out, &sc.measured, item, span, fonts.len(), 0.0, 0);
+        } else {
+            shaper.script_runs_into(t, line.clone(), &mut sc.scripts);
+            for (r, script) in sc.scripts.iter().cloned() {
+                let bytes = &t.as_bytes()[r.clone()];
+                // Only the ASCII shaper's measured pairs: what would shape another way goes the general way.
+                if !shaper.ascii_measured(font, script, bytes) {
+                    out.glyphs.clear();
+                    out.lines.clear();
+                    return None;
+                }
+                sc.glyphs.clear();
+                shaper.shape_piece(font, t, r, line.clone(), false, script, 0.0, &mut sc.glyphs);
+                pen = place(out, &sc.glyphs, item, span, fonts.len(), pen, 0);
+            }
+        }
+        let trimmed = t[line.clone()].trim_end_matches(char::is_whitespace);
+        let hang = sc.advance[line.start + trimmed.len()..line.end].iter().sum::<f32>();
+        let baseline = top + leading + ascent;
+        let n = out.glyphs.len();
+        for g in &mut out.glyphs[first..n] {
+            g.y += baseline;
+        }
+        out.lines.push(LaidLine {
+            range: line,
+            glyphs: first..n,
+            x: 0.0,
+            width: (pen - hang).max(0.0),
+            top,
+            baseline,
+            height,
+            rtl: false,
+        });
+        top += height;
+    }
+    Some(top)
 }
 
 /// The span that styles byte `i`.
@@ -442,65 +569,16 @@ fn layout_paragraph(
     }
     // Greedy line breaking.
     let width = style.width.filter(|_| style.wrap).unwrap_or(f32::INFINITY);
-    let advance = &sc.advance;
-    let lines = &mut sc.lines;
-    lines.clear();
-    let mut line_start = 0;
-    let mut line_width = 0.0f32;
-    let mut prev = 0;
-    let seg_width = |r: Range<usize>| -> f32 { advance[r].iter().sum() };
-    let trailing_space = |r: Range<usize>| -> f32 {
-        let s = &t[r.clone()];
-        let trimmed = s.trim_end_matches(char::is_whitespace);
-        seg_width(r.start + trimmed.len()..r.end)
-    };
     // Without a mandatory break, a paragraph that fits is one line: unbounded, or bounded by more than its
     // positive advances add up to (no line's width can be more, however it's broken). Then its break
     // opportunities aren't looked for at all.
     let unbroken = shortcuts
         && !t.contains(MANDATORY)
-        && (width == f32::INFINITY || advance.iter().filter(|&&a| a > 0.0).sum::<f32>() <= width);
-    let breaks = (!unbroken).then(|| linebreaks(t)).into_iter().flatten();
-    for (bo, kind) in breaks {
-        let seg = prev..bo;
-        let w = seg_width(seg.clone());
-        let visible = w - trailing_space(seg.clone());
-        if line_width + visible > width && line_width > 0.0 {
-            lines.push(line_start..prev);
-            line_start = prev;
-            line_width = 0.0;
-        }
-        if visible > width && line_width == 0.0 {
-            // A word wider than the line: break between its clusters.
-            let mut x = 0.0;
-            let mut cut = seg.start;
-            for (o, _) in t[seg.clone()].char_indices() {
-                let o = seg.start + o;
-                if x + advance[o] > width && o > cut {
-                    lines.push(line_start..o);
-                    line_start = o;
-                    cut = o;
-                    x = 0.0;
-                }
-                x += advance[o];
-            }
-            line_width = x;
-        } else {
-            line_width += w;
-        }
-        prev = bo;
-        if kind == BreakOpportunity::Mandatory && bo < t.len() {
-            lines.push(line_start..bo);
-            line_start = bo;
-            line_width = 0.0;
-        }
-    }
-    if line_start < t.len() || lines.is_empty() {
-        lines.push(line_start..t.len());
-    }
+        && (width == f32::INFINITY || sc.advance.iter().filter(|&&a| a > 0.0).sum::<f32>() <= width);
+    break_lines(t, &sc.advance, width, unbroken, &mut sc.lines);
     // A left-to-right paragraph on one line is shaped exactly as it was measured: the same
     // pieces with the same context.
-    let reuse = ltr && lines.len() == 1 && lines[0] == (0..t.len());
+    let reuse = ltr && sc.lines.len() == 1 && sc.lines[0] == (0..t.len());
     // Shape and order each line.
     for line in sc.lines.iter().cloned() {
         let first = out.glyphs.len();
@@ -659,8 +737,8 @@ mod tests {
         ShapingFont::new(id, Arc::new(std::fs::read(path).unwrap()), 0).unwrap()
     }
 
-    /// A one-span ASCII label takes [`simple_ascii`] once its pairs are measured, and text it
-    /// can't take (a line break, a second span, a wrap) goes the general way.
+    /// A one-span ASCII label takes [`simple_ascii`] once its pairs are measured, wrapped or
+    /// not, and text it can't take (a line break, a second span) goes the general way.
     #[test]
     fn ascii_labels_skip_the_general_path() {
         let latin = font(0, "InterVariable-Latin.ttf");
@@ -698,7 +776,68 @@ mod tests {
             width: Some(10.0),
             ..Default::default()
         };
-        assert!(!simple("too wide to fit", &[span(0..15)], &narrow));
+        assert!(simple("too wide to fit", &[span(0..15)], &narrow));
+    }
+
+    /// Wrapped one-span ASCII takes [`wrap_ascii`] and breaks and shapes as the general path
+    /// does at every width: kerned pairs across a break, lines of digits alone (shaped in no
+    /// script), hyphens and words wider than the line.
+    #[test]
+    fn wrapped_ascii_matches_the_general_path() {
+        let latin = font(0, "InterVariable-Latin.ttf");
+        let list: &[&ShapingFont] = &[&latin];
+        let fonts: &[&[&ShapingFont]] = &[list];
+        let mut shaper = Shaper::new();
+        let mut sc = Scratch::default();
+        let texts = [
+            "Row 12345",
+            "AV To AV To. Wa Ty",
+            "12 34 56 78.9 0",
+            "x-y-z AV-AV/To (ok) [a] {b}",
+            "averyveryverylongword short",
+            "a  b   c    ",
+            "Wave 7: 99.5% done, 100% ok?",
+            "  lead and trail  ",
+        ];
+        let mut wrapped = 0;
+        for text in texts {
+            let spans = [Span {
+                range: 0..text.len(),
+                fonts: 0,
+                size: 15.0,
+                style: 0,
+            }];
+            for w in (2..240).step_by(3) {
+                let style = ParagraphStyle {
+                    width: Some(w as f32),
+                    ..Default::default()
+                };
+                let input = |shortcuts| Input {
+                    text,
+                    spans: &spans,
+                    fonts,
+                    style: &style,
+                    shortcuts,
+                };
+                let (mut slow, mut fast) = (Paragraphs::default(), Paragraphs::default());
+                lay_out(&mut shaper, &input(false), ShapingFont::has_glyph, &mut slow);
+                lay_out(&mut shaper, &input(true), ShapingFont::has_glyph, &mut fast);
+                assert_eq!(fast, slow, "{text:?} at {w}");
+                fast.glyphs.clear();
+                fast.lines.clear();
+                let taken = simple_ascii(
+                    &mut shaper,
+                    &mut sc,
+                    &input(true),
+                    &mut ShapingFont::has_glyph,
+                    &mut fast,
+                );
+                if taken.is_some() && slow.lines.len() > 1 {
+                    wrapped += 1;
+                }
+            }
+        }
+        assert!(wrapped > 100, "{wrapped}");
     }
 
     /// The shortcuts (glyphs reused from measuring, no bidi analysis for left-to-right text)
