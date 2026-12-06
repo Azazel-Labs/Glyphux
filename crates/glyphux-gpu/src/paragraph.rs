@@ -446,17 +446,12 @@ pub fn ascii_line_into<T>(
     mut make: impl FnMut(u32, f32, f32, f32, u32) -> T,
 ) -> Option<AsciiLine> {
     let bytes = text.as_bytes();
-    let mut letters = false;
-    for &b in bytes {
-        if !(b' '..=b'~').contains(&b) || !font.has_glyph(char::from(b)) {
-            return None;
-        }
-        letters |= b.is_ascii_alphabetic();
-    }
     if bytes.is_empty() {
         return None;
     }
-    let script = if letters {
+    // Whether each character is printable and in the font, the shortcut finds as it goes: it shapes simply only
+    // a character the font has.
+    let script = if bytes.iter().any(u8::is_ascii_alphabetic) {
         crate::ascii::AsciiScript::Latin
     } else {
         crate::ascii::AsciiScript::Unset
@@ -469,6 +464,9 @@ pub fn ascii_line_into<T>(
     let spacing = letter_spacing;
     let start = out.len();
     out.reserve(bytes.len());
+    // Only a space hangs: the only whitespace in printable ASCII. One glyph a character, so the glyphs from the
+    // first of the trailing spaces hang.
+    let trailing = text.trim_end_matches(' ').len() as u32;
     let (mut spaced, mut hang) = (0.0f32, 0.0f32);
     let pen = shaper.shape_ascii_each(font, bytes, script, |glyph, cluster, x, advance| {
         let advance = advance * size + spacing;
@@ -480,12 +478,9 @@ pub fn ascii_line_into<T>(
             cluster,
         ));
         spaced += spacing;
-        // Only a space hangs: the only whitespace in printable ASCII.
-        hang = if bytes[cluster as usize] == b' ' {
-            hang + advance
-        } else {
-            0.0
-        };
+        if cluster >= trailing {
+            hang += advance;
+        }
     });
     let Some(pen) = pen else {
         out.truncate(start);
