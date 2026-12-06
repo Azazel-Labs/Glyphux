@@ -342,6 +342,78 @@ fn simple_ascii(
     Some(top + height)
 }
 
+/// One line of the usual label or number, as [`ascii_line`] lays it out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AsciiLine {
+    /// The width of its glyphs, not counting whitespace at its end (pixels), as [`LaidLine::width`].
+    pub width: f32,
+    /// Its baseline, from its top (pixels).
+    pub baseline: f32,
+    /// Its height, and the paragraph's (pixels).
+    pub height: f32,
+}
+
+/// [`layout_into`] for the usual label or number laid out unwrapped, in one pass with nothing in between: `text`
+/// all in one span of `font` at `size` with `letter_spacing`, set at `line_spacing`, no width, aligned to the
+/// start, when it's printable ASCII the font draws and every pair in it is already measured (as
+/// [`layout_into`] measures them). Each glyph goes to `glyph` as its glyph id, x, y, advance (pixels) and the
+/// byte offset of its cluster, exactly as [`layout_into`] would lay it out with `font` the first of its first
+/// font list. Returns `None`, having given no glyph, when the text takes another way: lay it out with
+/// [`layout_into`], which measures its pairs for next time.
+#[allow(clippy::too_many_arguments)]
+pub fn ascii_line(
+    shaper: &mut Shaper,
+    text: &str,
+    font: &ShapingFont,
+    size: f32,
+    letter_spacing: f32,
+    line_spacing: f32,
+    mut glyph: impl FnMut(u32, f32, f32, f32, u32),
+) -> Option<AsciiLine> {
+    if text.is_empty()
+        || !text
+            .bytes()
+            .all(|b| (b' '..=b'~').contains(&b) && font.has_glyph(char::from(b)))
+    {
+        return None;
+    }
+    let mut sc = std::mem::take(&mut shaper.paragraph);
+    sc.measured.clear();
+    let line = shaper.shape_ascii_measured(font, text, &mut sc.measured).map(|_| {
+        // As `simple_ascii`, `place` and `lay_out` have it: one glyph per byte, each its own cluster, so the
+        // spacing goes after every glyph.
+        let (a, d, h) = line_metrics(font, size, line_spacing);
+        let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
+        let height = 0.0f32.max(h).max(ascent + descent);
+        let baseline = 0.0 + 0.5 * (height - ascent - descent) + ascent;
+        let spacing = letter_spacing;
+        let (mut advance, mut spaced) = (0.0f32, 0.0f32);
+        for g in &sc.measured {
+            glyph(
+                g.glyph,
+                0.0 + g.x * size + spaced,
+                -g.y * size + baseline,
+                g.advance * size + spacing,
+                g.cluster,
+            );
+            advance += g.advance;
+            spaced += spacing;
+        }
+        let pen = 0.0 + advance * size + spaced;
+        let hang = sc.measured[text.trim_end_matches(char::is_whitespace).len()..]
+            .iter()
+            .map(|g| g.advance * size + spacing)
+            .sum::<f32>();
+        AsciiLine {
+            width: (pen - hang).max(0.0),
+            baseline,
+            height: 0.0 + height,
+        }
+    });
+    shaper.paragraph = sc;
+    line
+}
+
 /// Breaks paragraph `t` into lines greedily at `width`, from each byte's advance (pixels), into `lines`:
 /// at its break opportunities, or between clusters inside a word wider than the line. `unbroken` says it fits
 /// on one line with no mandatory break, so its opportunities aren't looked for.
@@ -793,6 +865,83 @@ mod tests {
             ..Default::default()
         };
         assert!(simple("too wide to fit", &[span(0..15)], &narrow));
+    }
+
+    /// [`ascii_line`] gives every glyph and the line exactly as [`layout_into`] lays them out, once the
+    /// pairs are measured, and nothing before.
+    #[test]
+    fn ascii_line_matches_layout() {
+        let latin = font(0, "InterVariable-Latin.ttf");
+        let list: &[&ShapingFont] = &[&latin];
+        let fonts: &[&[&ShapingFont]] = &[list];
+        let mut shaper = Shaper::new();
+        let texts = ["1234.56", "AVATAR To.", "  lead and trail  ", "Wa Ty 99.5%", "x", " "];
+        for text in texts {
+            for (size, letter_spacing, line_spacing) in [(13.0, 0.0, 1.0), (18.5, 1.25, 1.4), (11.0, -0.5, 0.8)] {
+                let spans = [Span {
+                    range: 0..text.len(),
+                    fonts: 0,
+                    size,
+                    style: 3,
+                    letter_spacing,
+                }];
+                let style = ParagraphStyle {
+                    line_spacing,
+                    ..Default::default()
+                };
+                let mut want = Paragraphs::default();
+                let mut got = Vec::new();
+                let line = |shaper: &mut Shaper, got: &mut Vec<LaidGlyph>| {
+                    got.clear();
+                    ascii_line(
+                        shaper,
+                        text,
+                        &latin,
+                        size,
+                        letter_spacing,
+                        line_spacing,
+                        |glyph, x, y, advance, c| {
+                            got.push(LaidGlyph {
+                                fonts: 0,
+                                font: 0,
+                                glyph,
+                                x,
+                                y,
+                                advance,
+                                size,
+                                style: 3,
+                                cluster: c as usize,
+                            });
+                        },
+                    )
+                };
+                if line(&mut shaper, &mut got).is_none() {
+                    assert!(got.is_empty(), "{text:?}: glyphs given before giving up");
+                }
+                layout_into(
+                    &mut shaper,
+                    text,
+                    &spans,
+                    fonts,
+                    &style,
+                    ShapingFont::has_glyph,
+                    &mut want,
+                );
+                let l = line(&mut shaper, &mut got).expect("measured");
+                assert_eq!(got, want.glyphs, "{text:?} at {size}");
+                let [w] = &want.lines[..] else { panic!("one line") };
+                assert_eq!(
+                    (l.width, l.baseline, l.height),
+                    (w.width, w.baseline, w.height),
+                    "{text:?}"
+                );
+                assert_eq!(l.height, want.height);
+            }
+        }
+        // Not printable ASCII, or a character the font lacks.
+        assert!(ascii_line(&mut shaper, "caf\u{e9}", &latin, 13.0, 0.0, 1.0, |_, _, _, _, _| {}).is_none());
+        assert!(ascii_line(&mut shaper, "a\tb", &latin, 13.0, 0.0, 1.0, |_, _, _, _, _| {}).is_none());
+        assert!(ascii_line(&mut shaper, "", &latin, 13.0, 0.0, 1.0, |_, _, _, _, _| {}).is_none());
     }
 
     /// Wrapped one-span ASCII takes [`wrap_ascii`] and breaks and shapes as the general path
