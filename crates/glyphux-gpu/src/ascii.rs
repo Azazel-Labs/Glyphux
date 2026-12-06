@@ -237,6 +237,62 @@ impl Ascii {
         true
     }
 
+    /// [`Ascii::unmeasured`] and [`Ascii::shape`] in one pass, for all of `text` from pen
+    /// position 0: appends its glyphs to `out` and returns the pen position after them when
+    /// every character shapes simply, no pair in it may let a lookup change it, and every pair
+    /// is measured. Otherwise leaves `out` as it was and returns `None`.
+    pub(crate) fn shape_measured(
+        &self,
+        text: &[u8],
+        script: AsciiScript,
+        scale: f32,
+        out: &mut Vec<crate::shaping::ShapedGlyph>,
+    ) -> Option<f32> {
+        let pairs = &self.pairs[script as usize];
+        let start = out.len();
+        out.reserve(text.len());
+        let mut pen = 0.0f32;
+        let mut next = match text.first() {
+            Some(&c) => self.simple(c),
+            None => return Some(pen),
+        };
+        for k in 0..text.len() {
+            let Some(i) = next else {
+                out.truncate(start);
+                return None;
+            };
+            let mut advance = self.advances[i];
+            next = None;
+            if let Some(&c) = text.get(k + 1) {
+                let Some(j) = self.simple(c) else {
+                    out.truncate(start);
+                    return None;
+                };
+                let kern = if self.kerned[i] {
+                    pairs.get(i * COUNT + j).copied().unwrap_or(UNKNOWN)
+                } else {
+                    0
+                };
+                if self.follow[i] & (1 << j) != 0 || kern == UNKNOWN || kern == NOT_KERNING {
+                    out.truncate(start);
+                    return None;
+                }
+                advance += kern;
+                next = Some(j);
+            }
+            let advance = advance as f32 * scale;
+            out.push(crate::shaping::ShapedGlyph {
+                glyph: self.glyphs[i],
+                cluster: k as u32,
+                x: pen,
+                y: 0.0,
+                advance,
+            });
+            pen += advance;
+        }
+        Some(pen)
+    }
+
     /// Appends the glyphs of `text[range]`, all measured (see [`Ascii::unmeasured`]), to `out`
     /// from pen position `pen` (em), scaling font units by `scale`, and returns the pen position
     /// after them.

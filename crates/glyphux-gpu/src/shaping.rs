@@ -475,22 +475,27 @@ impl Shaper {
         text: &str,
         out: &mut Vec<ShapedGlyph>,
     ) -> Option<f32> {
+        // ASCII is Latin from its first letter on, and has no script without one.
+        let s = AsciiScript::of(None, text.as_bytes())?;
+        self.shape_ascii_in(font, text.as_bytes(), s, out)
+    }
+
+    /// [`Shaper::shape_ascii_measured`] for `text` in `script`, which [`AsciiScript::of`] gave it.
+    pub(crate) fn shape_ascii_in(
+        &mut self,
+        font: &ShapingFont,
+        text: &[u8],
+        script: AsciiScript,
+        out: &mut Vec<ShapedGlyph>,
+    ) -> Option<f32> {
         let global = |f: &Feature| f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END;
         if !self.features.iter().all(global) {
             return None;
         }
-        let bytes = text.as_bytes();
-        // ASCII is Latin from its first letter on, and has no script without one.
-        let s = AsciiScript::of(None, bytes)?;
         let i = self.ascii_index(font);
-        match self.ascii[i].1.unmeasured(bytes, s) {
-            Ok(None) => Some(
-                self.ascii[i]
-                    .1
-                    .shape(text, 0..text.len(), s, 1.0 / font.units_per_em, 0.0, out),
-            ),
-            _ => None,
-        }
+        self.ascii[i]
+            .1
+            .shape_measured(text, script, 1.0 / font.units_per_em, out)
     }
 
     /// Whether [`Shaper::shape_piece`] shapes `text`, printable ASCII, left to right in `script` through the

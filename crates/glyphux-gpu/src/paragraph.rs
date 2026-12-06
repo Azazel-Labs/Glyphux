@@ -370,46 +370,63 @@ pub fn ascii_line(
     line_spacing: f32,
     mut glyph: impl FnMut(u32, f32, f32, f32, u32),
 ) -> Option<AsciiLine> {
-    if text.is_empty()
-        || !text
-            .bytes()
-            .all(|b| (b' '..=b'~').contains(&b) && font.has_glyph(char::from(b)))
-    {
+    // Checked, and its script found (Latin from its first letter on, none without one, as
+    // `AsciiScript::of` has it), in one pass.
+    let mut letters = false;
+    for b in text.bytes() {
+        if !(b' '..=b'~').contains(&b) || !font.has_glyph(char::from(b)) {
+            return None;
+        }
+        letters |= b.is_ascii_alphabetic();
+    }
+    if text.is_empty() {
         return None;
     }
+    let script = if letters {
+        crate::ascii::AsciiScript::Latin
+    } else {
+        crate::ascii::AsciiScript::Unset
+    };
     let mut sc = std::mem::take(&mut shaper.paragraph);
     sc.measured.clear();
-    let line = shaper.shape_ascii_measured(font, text, &mut sc.measured).map(|_| {
-        // As `simple_ascii`, `place` and `lay_out` have it: one glyph per byte, each its own cluster, so the
-        // spacing goes after every glyph.
-        let (a, d, h) = line_metrics(font, size, line_spacing);
-        let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
-        let height = 0.0f32.max(h).max(ascent + descent);
-        let baseline = 0.0 + 0.5 * (height - ascent - descent) + ascent;
-        let spacing = letter_spacing;
-        let (mut advance, mut spaced) = (0.0f32, 0.0f32);
-        for g in &sc.measured {
-            glyph(
-                g.glyph,
-                0.0 + g.x * size + spaced,
-                -g.y * size + baseline,
-                g.advance * size + spacing,
-                g.cluster,
-            );
-            advance += g.advance;
-            spaced += spacing;
-        }
-        let pen = 0.0 + advance * size + spaced;
-        let hang = sc.measured[text.trim_end_matches(char::is_whitespace).len()..]
-            .iter()
-            .map(|g| g.advance * size + spacing)
-            .sum::<f32>();
-        AsciiLine {
-            width: (pen - hang).max(0.0),
-            baseline,
-            height: 0.0 + height,
-        }
-    });
+    let line = shaper
+        .shape_ascii_in(font, text.as_bytes(), script, &mut sc.measured)
+        .map(|_| {
+            // As `simple_ascii`, `place` and `lay_out` have it: one glyph per byte, each its own cluster, so the
+            // spacing goes after every glyph.
+            let (a, d, h) = line_metrics(font, size, line_spacing);
+            let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
+            let height = 0.0f32.max(h).max(ascent + descent);
+            let baseline = 0.0 + 0.5 * (height - ascent - descent) + ascent;
+            let spacing = letter_spacing;
+            let (mut advance, mut spaced) = (0.0f32, 0.0f32);
+            for g in &sc.measured {
+                glyph(
+                    g.glyph,
+                    0.0 + g.x * size + spaced,
+                    -g.y * size + baseline,
+                    g.advance * size + spacing,
+                    g.cluster,
+                );
+                advance += g.advance;
+                spaced += spacing;
+            }
+            let pen = 0.0 + advance * size + spaced;
+            // Only a space hangs: the only whitespace in printable ASCII.
+            let hang = if text.ends_with(' ') {
+                sc.measured[text.trim_end_matches(char::is_whitespace).len()..]
+                    .iter()
+                    .map(|g| g.advance * size + spacing)
+                    .sum::<f32>()
+            } else {
+                0.0
+            };
+            AsciiLine {
+                width: (pen - hang).max(0.0),
+                baseline,
+                height: 0.0 + height,
+            }
+        });
     shaper.paragraph = sc;
     line
 }
