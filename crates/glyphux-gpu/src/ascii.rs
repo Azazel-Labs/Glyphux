@@ -103,6 +103,7 @@ impl AsciiScript {
 }
 
 /// How each printable ASCII character shapes in a font when nothing but kerning changes it.
+#[derive(Clone)]
 pub(crate) struct Ascii {
     /// Its glyph, or [`SHAPED`] when a lookup may change it, the font lacks it, or the font
     /// isn't analyzed.
@@ -141,6 +142,25 @@ impl Ascii {
             ascii.glyphs = [SHAPED; COUNT];
         }
         ascii
+    }
+
+    /// Takes the pairs `other`, an analysis of the same font with the same features, measured
+    /// and this one hasn't.
+    pub(crate) fn learn(&mut self, other: &Ascii) {
+        for (mine, theirs) in self.pairs.iter_mut().zip(&other.pairs) {
+            if theirs.is_empty() {
+                continue;
+            }
+            if mine.is_empty() {
+                mine.clone_from(theirs);
+                continue;
+            }
+            for (m, &t) in mine.iter_mut().zip(theirs) {
+                if *m == UNKNOWN {
+                    *m = t;
+                }
+            }
+        }
     }
 
     /// Index of character `c`, if it's printable ASCII that shapes simply.
@@ -953,6 +973,45 @@ mod tests {
     }
 
     /// The glyphs remembered for ASCII are the character map's, in a variable instance too.
+    /// A shaper starts from the pairs earlier shapers measured in the same font file, face and
+    /// design-space point, with the same features and language, whatever ids they gave it,
+    /// and from nothing for any other.
+    #[test]
+    fn shapers_share_the_pairs_they_measured() {
+        let path = format!(
+            "{}/../../examples/web-demo/assets/InterVariable-Latin.ttf",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let data = Arc::new(std::fs::read(path).unwrap());
+        let regular = |id| ShapingFont::new(id, data.clone(), 0).unwrap();
+        let k = |p: &[u8; 2]| usize::from(p[0] - FIRST) * COUNT + usize::from(p[1] - FIRST);
+        let known = |shaper: &mut Shaper, f: &ShapingFont, pair: &[u8; 2]| {
+            let pairs = &shaper.ascii(f).pairs[AsciiScript::Latin as usize];
+            pairs.get(k(pair)).is_some_and(|&p| p != UNKNOWN)
+        };
+        let text = "AVATAR To";
+        {
+            let mut first = Shaper::new();
+            let f = regular(1);
+            first.shape_piece(&f, text, 0..9, 0..9, false, None, 0.0, &mut Vec::new());
+            assert!(known(&mut first, &f, b"AV"));
+        }
+        let mut second = Shaper::new();
+        assert!(known(&mut second, &regular(7), b"AV"), "same font, another id");
+        assert!(known(&mut second, &regular(7), b"To"));
+        let bold = regular(8).with_variations(9, &[("wght", 700.0)]);
+        assert!(!known(&mut second, &bold, b"AV"), "another design-space point");
+        let mut other = Shaper::new();
+        other.features = vec!["tnum".parse().unwrap()];
+        assert!(!known(&mut other, &regular(7), b"AV"), "other features");
+        let mut turkish = Shaper::new();
+        turkish.language = Some("tr".parse().unwrap());
+        assert!(!known(&mut turkish, &regular(7), b"AV"), "another language");
+        // Another copy of the bytes is another font as far as sharing goes.
+        let copy = ShapingFont::new(10, Arc::new(data.as_ref().clone()), 0).unwrap();
+        assert!(!known(&mut Shaper::new(), &copy, b"AV"));
+    }
+
     #[test]
     fn ascii_glyphs_are_the_charmaps() {
         let fonts = [

@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "bytemuck",
  "ttf-parser",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "bytemuck",
  "glyphux",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-wgpu"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "bytemuck",
  "glyphux",

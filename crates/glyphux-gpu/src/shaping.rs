@@ -233,8 +233,10 @@ pub struct Shaper {
     plans: Vec<(u32, ShapePlan)>,
     /// How printable ASCII shapes in each font with no shaping ([`crate::ascii`]), by font id,
     /// most recently added last, for the features in `ascii_features`.
-    ascii: Vec<(u32, Box<crate::ascii::Ascii>)>,
+    ascii: Vec<(u32, Box<crate::ascii::Ascii>, AsciiOrigin)>,
     ascii_features: Vec<Feature>,
+    /// The language the analyses in `ascii` measured pairs in.
+    ascii_language: Option<harfrust::Language>,
     /// OpenType features for every run, e.g. `"smcp".parse()`, `"-liga".parse()`,
     /// `"ss01=1".parse()`. Defaults (kerning, ligatures, marks, contextual forms…) apply
     /// without listing them. Ranges use UTF-8 byte offsets in the original line,
@@ -247,6 +249,111 @@ pub struct Shaper {
     pub base_rtl: Option<bool>,
     /// Paragraph layout's working memory.
     pub(crate) paragraph: crate::paragraph::Scratch,
+}
+
+impl Drop for Shaper {
+    fn drop(&mut self) {
+        self.publish_ascii();
+    }
+}
+
+/// Which font file, face and design-space point an ASCII analysis is of, whatever id a
+/// shaper's caller gave the font.
+struct AsciiOrigin {
+    /// Held weakly, so the font's bytes go when nothing else holds them, and the address stays
+    /// this font's while the analysis is kept.
+    data: std::sync::Weak<Vec<u8>>,
+    index: u32,
+    variations: Vec<([u8; 4], u32)>,
+}
+
+impl AsciiOrigin {
+    fn of(font: &ShapingFont) -> AsciiOrigin {
+        AsciiOrigin {
+            data: Arc::downgrade(&font.data),
+            index: font.index,
+            variations: font.variations.iter().map(|&(t, v)| (t, v.to_bits())).collect(),
+        }
+    }
+
+    /// Whether both are of the same font, face and point, while the font is still loaded.
+    fn same(&self, other: &AsciiOrigin) -> bool {
+        self.data.ptr_eq(&other.data)
+            && self.data.strong_count() > 0
+            && self.index == other.index
+            && self.variations == other.variations
+    }
+}
+
+/// ASCII analyses shared by every shaper in the process: a new shaper (a new document, a
+/// second window) starts from what earlier ones learned of each font, rather than analyzing it
+/// and measuring its kerning pairs again. Shapers take a copy, so shaping takes no lock.
+mod shared_ascii {
+    use std::sync::Mutex;
+
+    use harfrust::{Feature, Language};
+
+    use super::AsciiOrigin;
+    use crate::ascii::Ascii;
+
+    /// How many analyses are kept; the oldest goes first.
+    const KEPT: usize = 32;
+
+    /// An analysis, with the features and language it was made with.
+    struct Kept {
+        origin: AsciiOrigin,
+        features: Vec<Feature>,
+        language: Option<Language>,
+        ascii: Box<Ascii>,
+    }
+
+    impl Kept {
+        fn is(&self, origin: &AsciiOrigin, features: &[Feature], language: Option<&Language>) -> bool {
+            self.origin.same(origin) && self.features == features && self.language.as_ref() == language
+        }
+    }
+
+    static SHARED: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+    fn shared() -> std::sync::MutexGuard<'static, Vec<Kept>> {
+        SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A copy of the shared analysis of `origin`'s font with `features` in `language`, if
+    /// there is one.
+    pub(super) fn take(origin: &AsciiOrigin, features: &[Feature], language: Option<&Language>) -> Option<Box<Ascii>> {
+        let shared = shared();
+        let kept = shared.iter().find(|k| k.is(origin, features, language))?;
+        Some(kept.ascii.clone())
+    }
+
+    /// Adds what `ascii` learned to the shared analysis of `origin`'s font with `features` in
+    /// `language`.
+    pub(super) fn publish(origin: &AsciiOrigin, features: &[Feature], language: Option<&Language>, ascii: &Ascii) {
+        if origin.data.strong_count() == 0 {
+            return;
+        }
+        let mut shared = shared();
+        shared.retain(|k| k.origin.data.strong_count() > 0);
+        if let Some(kept) = shared.iter_mut().find(|k| k.is(origin, features, language)) {
+            kept.ascii.learn(ascii);
+            return;
+        }
+        if shared.len() >= KEPT {
+            shared.remove(0);
+        }
+        let origin = AsciiOrigin {
+            data: origin.data.clone(),
+            index: origin.index,
+            variations: origin.variations.clone(),
+        };
+        shared.push(Kept {
+            origin,
+            features: features.to_vec(),
+            language: language.cloned(),
+            ascii: Box::new(ascii.clone()),
+        });
+    }
 }
 
 impl Default for Shaper {
@@ -263,6 +370,7 @@ impl Shaper {
             plans: Vec::new(),
             ascii: Vec::new(),
             ascii_features: Vec::new(),
+            ascii_language: None,
             features: Vec::new(),
             language: None,
             base_rtl: None,
@@ -295,19 +403,32 @@ impl Shaper {
     /// Index in `self.ascii` of how printable ASCII shapes in `font` with the current
     /// features, analyzed on first use.
     fn ascii_index(&mut self, font: &ShapingFont) -> usize {
-        if self.ascii_features != self.features {
+        if self.ascii_features != self.features || self.ascii_language != self.language {
+            self.publish_ascii();
             self.ascii.clear();
             self.ascii_features.clone_from(&self.features);
+            self.ascii_language.clone_from(&self.language);
         }
-        if let Some(i) = self.ascii.iter().position(|(id, _)| *id == font.id) {
+        if let Some(i) = self.ascii.iter().position(|(id, ..)| *id == font.id) {
             return i;
         }
         if self.ascii.len() >= PLAN_CACHE {
-            self.ascii.remove(0);
+            let (_, ascii, origin) = self.ascii.remove(0);
+            shared_ascii::publish(&origin, &self.ascii_features, self.ascii_language.as_ref(), &ascii);
         }
-        let ascii = crate::ascii::Ascii::new(font, &self.features);
-        self.ascii.push((font.id, Box::new(ascii)));
+        let origin = AsciiOrigin::of(font);
+        let ascii = shared_ascii::take(&origin, &self.ascii_features, self.ascii_language.as_ref())
+            .unwrap_or_else(|| Box::new(crate::ascii::Ascii::new(font, &self.features)));
+        self.ascii.push((font.id, ascii, origin));
         self.ascii.len() - 1
+    }
+
+    /// Hands what this shaper learned of how ASCII shapes in each font to the shapers made
+    /// after it.
+    fn publish_ascii(&self) {
+        for (_, ascii, origin) in &self.ascii {
+            shared_ascii::publish(origin, &self.ascii_features, self.ascii_language.as_ref(), ascii);
+        }
     }
 
     /// Shapes the two characters of `pair` alone, left to right in `script`: each glyph with
