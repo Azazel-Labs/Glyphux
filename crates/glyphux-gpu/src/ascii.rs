@@ -268,46 +268,59 @@ impl Ascii {
         scale: f32,
         out: &mut Vec<crate::shaping::ShapedGlyph>,
     ) -> Option<f32> {
-        let pairs = &self.pairs[script as usize];
         let start = out.len();
         out.reserve(text.len());
+        let pen = self.shape_each(text, script, scale, |glyph, cluster, x, advance| {
+            out.push(crate::shaping::ShapedGlyph {
+                glyph,
+                cluster,
+                x,
+                y: 0.0,
+                advance,
+            });
+        });
+        if pen.is_none() {
+            out.truncate(start);
+        }
+        pen
+    }
+
+    /// [`Ascii::shape_measured`], giving each glyph to `each` as its glyph id, cluster (its
+    /// byte), pen position and advance (em) as it goes. Returns `None` part way, having given
+    /// the glyphs before, when the text doesn't shape that way.
+    #[inline]
+    pub(crate) fn shape_each(
+        &self,
+        text: &[u8],
+        script: AsciiScript,
+        scale: f32,
+        mut each: impl FnMut(u32, u32, f32, f32),
+    ) -> Option<f32> {
+        let pairs = &self.pairs[script as usize];
         let mut pen = 0.0f32;
         let mut next = match text.first() {
             Some(&c) => self.simple(c),
             None => return Some(pen),
         };
         for k in 0..text.len() {
-            let Some(i) = next else {
-                out.truncate(start);
-                return None;
-            };
+            let i = next?;
             let mut advance = self.advances[i];
             next = None;
             if let Some(&c) = text.get(k + 1) {
-                let Some(j) = self.simple(c) else {
-                    out.truncate(start);
-                    return None;
-                };
+                let j = self.simple(c)?;
                 let kern = if self.kerned[i] {
                     pairs.get(i * COUNT + j).copied().unwrap_or(UNKNOWN)
                 } else {
                     0
                 };
                 if self.follow[i] & (1 << j) != 0 || kern == UNKNOWN || kern == NOT_KERNING {
-                    out.truncate(start);
                     return None;
                 }
                 advance += kern;
                 next = Some(j);
             }
             let advance = advance as f32 * scale;
-            out.push(crate::shaping::ShapedGlyph {
-                glyph: self.glyphs[i],
-                cluster: k as u32,
-                x: pen,
-                y: 0.0,
-                advance,
-            });
+            each(self.glyphs[i], k as u32, pen, advance);
             pen += advance;
         }
         Some(pen)

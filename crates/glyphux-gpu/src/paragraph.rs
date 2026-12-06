@@ -431,6 +431,74 @@ pub fn ascii_line(
     line
 }
 
+/// [`ascii_line`] straight into `out`, in one pass: each glyph is made by `make` from its glyph id, x, y, advance
+/// (pixels) and the byte offset of its cluster, and pushed. Returns `None`, with `out` as it was, when the text
+/// takes another way.
+#[allow(clippy::too_many_arguments)]
+pub fn ascii_line_into<T>(
+    shaper: &mut Shaper,
+    text: &str,
+    font: &ShapingFont,
+    size: f32,
+    letter_spacing: f32,
+    line_spacing: f32,
+    out: &mut Vec<T>,
+    mut make: impl FnMut(u32, f32, f32, f32, u32) -> T,
+) -> Option<AsciiLine> {
+    let bytes = text.as_bytes();
+    let mut letters = false;
+    for &b in bytes {
+        if !(b' '..=b'~').contains(&b) || !font.has_glyph(char::from(b)) {
+            return None;
+        }
+        letters |= b.is_ascii_alphabetic();
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    let script = if letters {
+        crate::ascii::AsciiScript::Latin
+    } else {
+        crate::ascii::AsciiScript::Unset
+    };
+    // As `ascii_line` has it, which is as `simple_ascii`, `place` and `lay_out` have it.
+    let (a, d, h) = line_metrics(font, size, line_spacing);
+    let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
+    let height = 0.0f32.max(h).max(ascent + descent);
+    let baseline = 0.0 + 0.5 * (height - ascent - descent) + ascent;
+    let spacing = letter_spacing;
+    let start = out.len();
+    out.reserve(bytes.len());
+    let (mut spaced, mut hang) = (0.0f32, 0.0f32);
+    let pen = shaper.shape_ascii_each(font, bytes, script, |glyph, cluster, x, advance| {
+        let advance = advance * size + spacing;
+        out.push(make(
+            glyph,
+            0.0 + x * size + spaced,
+            -0.0 * size + baseline,
+            advance,
+            cluster,
+        ));
+        spaced += spacing;
+        // Only a space hangs: the only whitespace in printable ASCII.
+        hang = if bytes[cluster as usize] == b' ' {
+            hang + advance
+        } else {
+            0.0
+        };
+    });
+    let Some(pen) = pen else {
+        out.truncate(start);
+        return None;
+    };
+    let pen = 0.0 + pen * size + spaced;
+    Some(AsciiLine {
+        width: (pen - hang).max(0.0),
+        baseline,
+        height: 0.0 + height,
+    })
+}
+
 /// Breaks paragraph `t` into lines greedily at `width`, from each byte's advance (pixels), into `lines`:
 /// at its break opportunities, or between clusters inside a word wider than the line. `unbroken` says it fits
 /// on one line with no mandatory break, so its opportunities aren't looked for.
@@ -946,6 +1014,31 @@ mod tests {
                 );
                 let l = line(&mut shaper, &mut got).expect("measured");
                 assert_eq!(got, want.glyphs, "{text:?} at {size}");
+                // Straight into a list that has glyphs already, the same, after them.
+                let mut into = vec![got[0]];
+                let make = |glyph, x, y, advance, c: u32| LaidGlyph {
+                    fonts: 0,
+                    font: 0,
+                    glyph,
+                    x,
+                    y,
+                    advance,
+                    size,
+                    style: 3,
+                    cluster: c as usize,
+                };
+                let li = ascii_line_into(
+                    &mut shaper,
+                    text,
+                    &latin,
+                    size,
+                    letter_spacing,
+                    line_spacing,
+                    &mut into,
+                    make,
+                );
+                assert_eq!(li, Some(l), "{text:?}");
+                assert_eq!(&into[1..], &want.glyphs[..], "{text:?} at {size}");
                 let [w] = &want.lines[..] else { panic!("one line") };
                 assert_eq!(
                     (l.width, l.baseline, l.height),
@@ -959,6 +1052,14 @@ mod tests {
         assert!(ascii_line(&mut shaper, "caf\u{e9}", &latin, 13.0, 0.0, 1.0, |_, _, _, _, _| {}).is_none());
         assert!(ascii_line(&mut shaper, "a\tb", &latin, 13.0, 0.0, 1.0, |_, _, _, _, _| {}).is_none());
         assert!(ascii_line(&mut shaper, "", &latin, 13.0, 0.0, 1.0, |_, _, _, _, _| {}).is_none());
+        // Given up on, before or part way through, the list is as it was.
+        for text in ["caf\u{e9}", "", "never measured: {}|~ AV"] {
+            let mut into = vec![7u32];
+            let line = ascii_line_into(&mut shaper, text, &latin, 13.0, 0.0, 1.0, &mut into, |g, _, _, _, _| g);
+            if line.is_none() {
+                assert_eq!(into, [7], "{text:?}");
+            }
+        }
     }
 
     /// Wrapped one-span ASCII takes [`wrap_ascii`] and breaks and shapes as the general path
