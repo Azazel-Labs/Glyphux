@@ -18,7 +18,7 @@ font = ["dep:ttf-parser"]
 gpu = ["dep:bytemuck"]
 
 [dependencies]
-ttf-parser = { version = "0.25", optional = true, default-features = false, features = ["std", "variable-fonts"] }
+ttf-parser = { version = "0.25", optional = true, default-features = false, features = ["std", "variable-fonts", "opentype-layout"] }
 bytemuck = { workspace = true, optional = true }
 
 [[bench]]

@@ -5,6 +5,7 @@ use crate::edge::Edge;
 use crate::math::Vec2;
 use crate::shape::{Contour, Shape};
 
+mod gpos;
 mod kerning;
 
 /// The font parser, for what this module doesn't wrap (names, tables…) through
@@ -70,6 +71,8 @@ pub struct Glyph {
 pub struct Font<'a> {
     face: ttf_parser::Face<'a>,
     scale: f64,
+    /// The GPOS `kern` feature's lookups; empty when kerning comes from the `kern` table.
+    kern_lookups: Vec<u16>,
 }
 
 impl<'a> Font<'a> {
@@ -82,7 +85,12 @@ impl<'a> Font<'a> {
             FontScaling::EmNormalized => 1.0 / upem,
             FontScaling::Legacy => 1.0 / 64.0,
         };
-        Ok(Font { face, scale })
+        let kern_lookups = gpos::kern_lookups(&face);
+        Ok(Font {
+            face,
+            scale,
+            kern_lookups,
+        })
     }
 
     /// Sets a variation axis (e.g. `"wght"`, 700.0) for variable fonts.
@@ -91,9 +99,13 @@ impl<'a> Font<'a> {
         if b.len() != 4 {
             return false;
         }
-        self.face
+        let set = self
+            .face
             .set_variation(ttf_parser::Tag::from_bytes(&[b[0], b[1], b[2], b[3]]), value)
-            .is_some()
+            .is_some();
+        // Feature variations can swap the `kern` feature for another at this instance.
+        self.kern_lookups = gpos::kern_lookups(&self.face);
+        set
     }
 
     /// The underlying `ttf-parser` face.
@@ -166,11 +178,20 @@ impl<'a> Font<'a> {
         })
     }
 
-    /// Combined, nonzero format-0 `kern` pairs as `(left, right, adjustment)`.
-    /// The flag indicates class-based subtables: query [`Self::kerning`] per pair to
-    /// include those too. Vertical, cross-stream, minimum-distance, variable and
-    /// contextual subtables are excluded. This is not OpenType GPOS shaping.
+    /// Every pair with nonzero kerning as `(left, right, adjustment)`, ordered by glyph ids.
+    ///
+    /// From the GPOS `kern` feature when the font has one (see [`Self::kerning`]): the list is
+    /// then complete and the flag is `false`. Otherwise from the legacy `kern` table's format-0
+    /// subtables, and the flag tells that class-based subtables exist too: query
+    /// [`Self::kerning`] per pair to include those.
     pub fn kerning_pairs(&self) -> (Vec<(u16, u16, f64)>, bool) {
+        if !self.kern_lookups.is_empty() {
+            let pairs = gpos::pairs(&self.face, &self.kern_lookups)
+                .into_iter()
+                .map(|((l, r), v)| (l, r, v * self.scale))
+                .collect();
+            return (pairs, false);
+        }
         let mut pairs = std::collections::BTreeMap::new();
         let mut other = false;
         for (format, replace) in kerning::subtables(self.kern_data()) {
@@ -191,11 +212,20 @@ impl<'a> Font<'a> {
         (out, other)
     }
 
-    /// Horizontal advance adjustment from legacy `kern`, in the selected scaling.
-    /// Additive and override subtables are combined in order. This excludes cross-stream,
-    /// minimum-distance, variable and contextual kerning. Use a text shaper for GPOS
-    /// kerning, language-specific positioning, ligatures and combining marks.
+    /// Horizontal advance adjustment between two glyphs in a row, in the selected scaling.
+    ///
+    /// When the font has a GPOS `kern` feature, this is what a shaper gives Latin text: its pair
+    /// adjustment lookups for the `latn` script (else `DFLT`), first matching subtable per lookup,
+    /// glyphs the lookup's flags pass over left alone, with variation deltas at the instance
+    /// [`Self::set_variation`] picked. Contextual lookups, marks, adjustments to the second glyph
+    /// and the rest of shaping need a text shaper.
+    ///
+    /// Otherwise it comes from the legacy `kern` table: additive and override subtables combined
+    /// in order, without cross-stream, minimum-distance, variable or contextual kerning.
     pub fn kerning(&self, left: u16, right: u16) -> f64 {
+        if !self.kern_lookups.is_empty() {
+            return gpos::kerning(&self.face, &self.kern_lookups, left, right) * self.scale;
+        }
         let mut value = 0.0;
         for (format, replace) in kerning::subtables(self.kern_data()) {
             let l = ttf_parser::GlyphId(left);

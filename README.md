@@ -229,10 +229,16 @@ kerning, or `shaper.language = Some("tr".parse()?)` to select a language system.
 Feature ranges refer to UTF-8 byte offsets in the original line, across script and
 bidirectional runs.
 
-The low-level `Font::kerning`, `layout_line`, and static atlas kerning export use
-legacy `kern` tables only. They combine additive and override pairs and support
-class-based pairs, but do not flatten GPOS, contextual positioning, or mark placement
-into a pair list. Use `Shaper::shape_line` followed by `layout_shaped` for modern text.
+The low-level `Font::kerning`, `layout_line`, and static atlas kerning export read GPOS
+kerning the way a shaper applies it to Latin text: the `kern` feature's pair adjustment
+lookups (glyph pairs and class pairs, through extension lookups), the first matching
+subtable of each lookup, lookup flags, and variation deltas at the instance
+`Font::set_variation` picks. Every ASCII pair in Inter and InterVariable, at its default
+and at weight 800, kerns by the same font units HarfRust gives. `Font::kerning_pairs`
+flattens all of it into a complete pair list. Fonts without a GPOS `kern` feature use the
+legacy `kern` table, combining additive and override pairs, class-based ones included.
+Contextual positioning, mark placement and adjustments to the second glyph of a pair
+need the shaper: use `Shaper::shape_line` followed by `layout_shaped` for those.
 Automatic font fallback, line wrapping, and vertical text layout are not provided by
 this single-line shaping API.
 
@@ -324,7 +330,9 @@ Where the speed comes from (none of it changes results):
 Same job and output format as msdf-atlas-gen, so existing loaders and shaders work unchanged:
 the JSON has the same `atlas` / `metrics` / `glyphs` (`planeBounds` in ems, `atlasBounds` in
 pixels) / `kerning` structure and values, and text rendered from either atlas is visually
-identical (mean coverage difference 0.0005).
+identical (mean coverage difference 0.0005). msdf-atlas-gen kerns from the legacy `kern`
+table only; glyphux-atlas also exports GPOS kerning, so fonts that kern only through GPOS
+(most current ones) get their pairs.
 
 | Atlas (MSDF, 32 px/em, range 4 px) | msdf-atlas-gen | glyphux-atlas | speedup |
 |---|---:|---:|---:|

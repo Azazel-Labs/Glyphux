@@ -5,10 +5,12 @@ packing, parallel SDF / PSDF / MSDF / MTSDF / mask generation and JSON / CSV lay
 [msdf-atlas-gen](https://github.com/Chlumsky/msdf-atlas-gen)'s format. See the workspace
 [README](../../README.md) for details and the `glyphux-atlas` command line tool in `glyphux-cli`.
 
-Kerning export uses horizontal legacy `kern` pairs, combining additive and override
-subtables and preserving character aliases. Class-based pairs are queried up to
-`CLASS_KERNING_LIMIT` glyphs. GPOS kerning and contextual positioning require a text
-shaper; they are not included in the static pair list.
+Kerning export takes the pairs of the font's GPOS `kern` feature as a shaper applies them
+to Latin text, glyph pairs and class pairs alike, and lists every alias of a character that
+maps to the same glyph. Fonts without a GPOS `kern` feature use horizontal legacy `kern`
+pairs, combining additive and override subtables; their class-based pairs are queried up to
+`CLASS_KERNING_LIMIT` glyphs. Contextual positioning requires a text shaper and is not in
+the static pair list.
 
 Color emoji baking lives in `glyphux_atlas::color`. Compile `ColorField` values,
 pack them with `BakedColorAtlas::build(&fields, ColorAtlasConfig::default())`, and

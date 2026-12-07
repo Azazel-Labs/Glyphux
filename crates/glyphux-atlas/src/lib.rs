@@ -108,7 +108,7 @@ pub struct GlyphOptions {
     /// fonts keep a glyph's strokes as separate contours, and fields of overlapping contours
     /// have specks inside the fill next to the points where they cross. Implies `orient`.
     pub resolve_overlaps: bool,
-    /// Compute kerning pairs (from the `kern` table).
+    /// Compute kerning pairs: from the GPOS `kern` feature, else the legacy `kern` table.
     pub kerning: bool,
 }
 
@@ -164,12 +164,14 @@ pub struct FontGeometry {
     pub kerning: Vec<(usize, usize, f64)>,
     /// Requested code points that the font doesn't contain.
     pub missing: Vec<u32>,
-    /// The font's class-based `kern` subtables were left out of `kerning`: they can only be
-    /// queried pair by pair, which is skipped beyond [`CLASS_KERNING_LIMIT`] glyphs.
+    /// The font's class-based legacy `kern` subtables were left out of `kerning`: they can
+    /// only be queried pair by pair, which is skipped beyond [`CLASS_KERNING_LIMIT`] glyphs.
+    /// GPOS kerning is always complete.
     pub kerning_incomplete: bool,
 }
 
-/// Up to this many glyphs, class-based `kern` subtables are queried for every pair of glyphs.
+/// Up to this many glyphs, class-based legacy `kern` subtables are queried for every pair of
+/// glyphs.
 pub const CLASS_KERNING_LIMIT: usize = 2048;
 
 impl FontGeometry {
