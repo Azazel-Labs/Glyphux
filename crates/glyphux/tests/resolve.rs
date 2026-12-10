@@ -95,6 +95,196 @@ fn artifact_pixels(field: &Bitmap<4>, truth: &Shape, t: &Transform, up: u32) -> 
         .count()
 }
 
+/// One contour that crosses itself at a shallow angle (the notch of Inter's `M`, in
+/// thousandths of an em): the two curves' own points at the crossing differ by more than
+/// the snapping distance, so the crossing must be one point for both or the pieces don't
+/// link and the shape is left with its overlap.
+#[test]
+fn a_shallow_self_crossing_links_up() {
+    let mut c = Contour::new();
+    for e in [
+        Edge::line(Vec2::new(87.890625, 0.0), Vec2::new(87.890625, 727.5390600000001)),
+        Edge::line(
+            Vec2::new(87.890625, 727.5390600000001),
+            Vec2::new(219.72655999999998, 727.5390600000001),
+        ),
+        Edge::line(
+            Vec2::new(219.72655999999998, 727.5390600000001),
+            Vec2::new(398.92578000000003, 268.55469999999997),
+        ),
+        Edge::quadratic(
+            Vec2::new(398.92578000000003, 268.55469999999997),
+            Vec2::new(405.27344, 252.4414),
+            Vec2::new(413.33008, 228.27148),
+        ),
+        Edge::quadratic(
+            Vec2::new(413.33008, 228.27148),
+            Vec2::new(421.38671999999997, 204.10155999999998),
+            Vec2::new(430.41992, 175.78125),
+        ),
+        Edge::quadratic(
+            Vec2::new(430.41992, 175.78125),
+            Vec2::new(439.45313000000004, 147.46094000000002),
+            Vec2::new(447.7539, 119.384766),
+        ),
+        Edge::quadratic(
+            Vec2::new(447.7539, 119.384766),
+            Vec2::new(456.05469999999997, 91.30859400000001),
+            Vec2::new(462.40234000000004, 67.38281),
+        ),
+        Edge::line(
+            Vec2::new(462.40234000000004, 67.38281),
+            Vec2::new(441.89453000000003, 67.38281),
+        ),
+        Edge::quadratic(
+            Vec2::new(441.89453000000003, 67.38281),
+            Vec2::new(448.73046999999997, 89.84375),
+            Vec2::new(457.03125, 117.43164),
+        ),
+        Edge::quadratic(
+            Vec2::new(457.03125, 117.43164),
+            Vec2::new(465.33203000000003, 145.01953),
+            Vec2::new(474.36523000000005, 173.58398),
+        ),
+        Edge::quadratic(
+            Vec2::new(474.36523000000005, 173.58398),
+            Vec2::new(483.39844, 202.14844000000002),
+            Vec2::new(491.69921999999997, 227.05078),
+        ),
+        Edge::quadratic(
+            Vec2::new(491.69921999999997, 227.05078),
+            Vec2::new(500.0, 251.95313000000002),
+            Vec2::new(506.34765999999996, 268.55469999999997),
+        ),
+        Edge::line(
+            Vec2::new(506.34765999999996, 268.55469999999997),
+            Vec2::new(683.10547, 727.5390600000001),
+        ),
+        Edge::line(
+            Vec2::new(683.10547, 727.5390600000001),
+            Vec2::new(815.4297, 727.5390600000001),
+        ),
+        Edge::line(Vec2::new(815.4297, 727.5390600000001), Vec2::new(815.4297, 0.0)),
+        Edge::line(Vec2::new(815.4297, 0.0), Vec2::new(724.1211, 0.0)),
+        Edge::line(Vec2::new(724.1211, 0.0), Vec2::new(724.1211, 415.52734000000004)),
+        Edge::quadratic(
+            Vec2::new(724.1211, 415.52734000000004),
+            Vec2::new(724.1211, 437.98828000000003),
+            Vec2::new(724.36523, 466.79688000000004),
+        ),
+        Edge::quadratic(
+            Vec2::new(724.36523, 466.79688000000004),
+            Vec2::new(724.6093999999999, 495.60546999999997),
+            Vec2::new(725.3418, 527.34375),
+        ),
+        Edge::quadratic(
+            Vec2::new(725.3418, 527.34375),
+            Vec2::new(726.0742, 559.08203),
+            Vec2::new(726.8066399999999, 591.7968999999999),
+        ),
+        Edge::quadratic(
+            Vec2::new(726.8066399999999, 591.7968999999999),
+            Vec2::new(727.5390600000001, 624.5117),
+            Vec2::new(728.02734, 655.2734399999999),
+        ),
+        Edge::line(
+            Vec2::new(728.02734, 655.2734399999999),
+            Vec2::new(735.83984, 655.2734399999999),
+        ),
+        Edge::quadratic(
+            Vec2::new(735.83984, 655.2734399999999),
+            Vec2::new(725.5859399999999, 621.58203),
+            Vec2::new(714.1113, 586.6699),
+        ),
+        Edge::quadratic(
+            Vec2::new(714.1113, 586.6699),
+            Vec2::new(702.6367, 551.7578),
+            Vec2::new(691.6504, 519.2871),
+        ),
+        Edge::quadratic(
+            Vec2::new(691.6504, 519.2871),
+            Vec2::new(680.6640600000001, 486.8164),
+            Vec2::new(670.8984399999999, 459.96094),
+        ),
+        Edge::quadratic(
+            Vec2::new(670.8984399999999, 459.96094),
+            Vec2::new(661.1328, 433.10546999999997),
+            Vec2::new(654.2968999999999, 415.52734000000004),
+        ),
+        Edge::line(
+            Vec2::new(654.2968999999999, 415.52734000000004),
+            Vec2::new(491.69921999999997, 0.0),
+        ),
+        Edge::line(Vec2::new(491.69921999999997, 0.0), Vec2::new(411.13280000000003, 0.0)),
+        Edge::line(
+            Vec2::new(411.13280000000003, 0.0),
+            Vec2::new(246.09375, 415.52734000000004),
+        ),
+        Edge::quadratic(
+            Vec2::new(246.09375, 415.52734000000004),
+            Vec2::new(239.25780999999998, 432.61719999999997),
+            Vec2::new(229.98047, 458.74023000000005),
+        ),
+        Edge::quadratic(
+            Vec2::new(229.98047, 458.74023000000005),
+            Vec2::new(220.70313, 484.86328000000003),
+            Vec2::new(209.7168, 516.8457),
+        ),
+        Edge::quadratic(
+            Vec2::new(209.7168, 516.8457),
+            Vec2::new(198.73047, 548.8281000000001),
+            Vec2::new(187.01172, 584.2285),
+        ),
+        Edge::quadratic(
+            Vec2::new(187.01172, 584.2285),
+            Vec2::new(175.29297, 619.6289),
+            Vec2::new(163.08594000000002, 655.2734399999999),
+        ),
+        Edge::line(
+            Vec2::new(163.08594000000002, 655.2734399999999),
+            Vec2::new(171.875, 655.2734399999999),
+        ),
+        Edge::quadratic(
+            Vec2::new(171.875, 655.2734399999999),
+            Vec2::new(172.85155999999998, 627.9297),
+            Vec2::new(173.58398, 596.1914),
+        ),
+        Edge::quadratic(
+            Vec2::new(173.58398, 596.1914),
+            Vec2::new(174.31640000000002, 564.4531000000001),
+            Vec2::new(174.80469000000002, 531.9824),
+        ),
+        Edge::quadratic(
+            Vec2::new(174.80469000000002, 531.9824),
+            Vec2::new(175.29297, 499.51171999999997),
+            Vec2::new(175.78125, 469.48242),
+        ),
+        Edge::quadratic(
+            Vec2::new(175.78125, 469.48242),
+            Vec2::new(176.26953, 439.45313000000004),
+            Vec2::new(176.26953, 415.52734000000004),
+        ),
+        Edge::line(Vec2::new(176.26953, 415.52734000000004), Vec2::new(176.26953, 0.0)),
+        Edge::line(Vec2::new(176.26953, 0.0), Vec2::new(87.890625, 0.0)),
+    ] {
+        c.add_edge(e);
+    }
+    let mut s = Shape::new();
+    s.add_contour(c);
+    s.normalize();
+    let original = s.clone();
+    assert!(s.resolve_overlaps(FillRule::NonZero));
+    assert_closed(&s);
+    // Inside the little loop below the crossing, in the notch above it, and in a stroke.
+    for p in [Vec2::new(452.0, 80.0), Vec2::new(452.0, 140.0), Vec2::new(130.0, 300.0)] {
+        assert_eq!(
+            s.contains(p, FillRule::NonZero),
+            original.contains(p, FillRule::NonZero),
+            "{p:?}"
+        );
+    }
+}
+
 /// A variable font's glyphs, whose strokes overlap (`x`, `k`, `y`...), resolve into closed
 /// contours filling the same area, and their fields render without the specks the
 /// overlapping contour combiner leaves next to the crossings.

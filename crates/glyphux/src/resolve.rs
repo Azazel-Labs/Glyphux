@@ -41,7 +41,11 @@ impl Shape {
             .flat_map(|(c, contour)| contour.edges.iter().map(move |e| (c, e.segment)))
             .collect();
         let boxes: Vec<(Vec2, Vec2)> = segments.iter().map(|(_, s)| s.bounds()).collect();
-        let mut cuts: Vec<Vec<f64>> = vec![Vec::new(); segments.len()];
+        // Each cut: where on the segment, and the crossing point both pieces end at. The
+        // point is worked out once for both segments: their own points at the crossing can
+        // be farther apart than `same` where they cross at a shallow angle (the notch of a
+        // font's `M`), and the pieces wouldn't link.
+        let mut cuts: Vec<Vec<(f64, Vec2)>> = vec![Vec::new(); segments.len()];
         let mut hits = Vec::new();
         for i in 0..segments.len() {
             for j in i + 1..segments.len() {
@@ -59,13 +63,21 @@ impl Shape {
                     &mut hits,
                 );
                 for &(s, t) in &hits {
+                    let (a, b) = (&segments[i].1, &segments[j].1);
                     // A crossing at a segment's end needs no cut there (contours meet at
-                    // their vertices, and consecutive edges at their shared one).
-                    if !at_end(&segments[i].1, s, same) {
-                        cuts[i].push(s);
+                    // their vertices, and consecutive edges at their shared one), and the
+                    // other segment is cut at that vertex.
+                    let (a_end, b_end) = (at_end(a, s, same), at_end(b, t, same));
+                    let at = match (a_end, b_end) {
+                        (true, _) => nearest_end(a, s),
+                        (_, true) => nearest_end(b, t),
+                        _ => (a.point(s) + b.point(t)) * 0.5,
+                    };
+                    if !a_end {
+                        cuts[i].push((s, at));
                     }
-                    if !at_end(&segments[j].1, t, same) {
-                        cuts[j].push(t);
+                    if !b_end {
+                        cuts[j].push((t, at));
                     }
                 }
             }
@@ -132,12 +144,15 @@ impl Shape {
             for k in range {
                 let s = segments[k].1;
                 let mut ts = std::mem::take(&mut cuts[k]);
-                ts.sort_by(f64::total_cmp);
-                ts.dedup_by(|a, b| (s.point(*a) - s.point(*b)).length() <= same);
-                let mut from = 0.0;
-                for &t in ts.iter().chain(std::iter::once(&1.0)) {
-                    let piece = sub_segment(&s, from, t);
-                    from = t;
+                ts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                ts.dedup_by(|a, b| (a.1 - b.1).length() <= same);
+                let (mut from, mut from_at) = (0.0, s.start());
+                for &(t, at) in ts.iter().chain(std::iter::once(&(1.0, s.end()))) {
+                    let mut piece = sub_segment(&s, from, t);
+                    let pts = piece.control_points_mut();
+                    let n = pts.len();
+                    (pts[0], pts[n - 1]) = (from_at, at);
+                    (from, from_at) = (t, at);
                     match classify(&piece) {
                         Some(flip) => {
                             let mut piece = piece;
@@ -172,6 +187,16 @@ fn overlaps(a: (Vec2, Vec2), b: (Vec2, Vec2), margin: f64) -> bool {
 fn at_end(s: &Segment, t: f64, same: f64) -> bool {
     let p = s.point(t);
     (p - s.start()).length() <= same || (p - s.end()).length() <= same
+}
+
+/// The end of `s` nearer to its point at `t`.
+fn nearest_end(s: &Segment, t: f64) -> Vec2 {
+    let p = s.point(t);
+    if (p - s.start()).length() <= (p - s.end()).length() {
+        s.start()
+    } else {
+        s.end()
+    }
 }
 
 /// Whether the control points of `s` lie within `flat` of its chord.
