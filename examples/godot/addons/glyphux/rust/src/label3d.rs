@@ -332,6 +332,7 @@ impl GlyphuxLabel3D {
             align: self.align.into(),
             line_spacing: self.line_spacing,
             base_rtl: None,
+            break_words: glyphux_wgpu::glyphux_gpu::paragraph::BreakWords::Overflowing,
         };
         let text = self.text.to_string();
         let (align, vertical, pixel_size) = (self.align, self.vertical_align, self.pixel_size);

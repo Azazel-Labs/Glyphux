@@ -2,7 +2,7 @@
 #![cfg(feature = "shaping")]
 use std::sync::Arc;
 
-use glyphux_gpu::paragraph::{ParagraphStyle, Paragraphs, Span, layout};
+use glyphux_gpu::paragraph::{BreakWords, ParagraphStyle, Paragraphs, Span, layout};
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
 
@@ -66,6 +66,42 @@ fn breaks_long_words_between_clusters() {
     let p = lay(text, &one(text, 20.0), style);
     assert!(p.lines.len() > 3);
     assert!(p.lines.iter().all(|l| l.width <= 60.0 + 1e-3));
+}
+
+#[test]
+fn words_that_never_break_overflow_their_line() {
+    let text = "a Supercalifragilisticexpialidocious b";
+    let style = ParagraphStyle {
+        width: Some(60.0),
+        break_words: BreakWords::Never,
+        ..ParagraphStyle::default()
+    };
+    let p = lay(text, &one(text, 20.0), style);
+    let lines: Vec<&str> = p.lines.iter().map(|l| text[l.range.clone()].trim_end()).collect();
+    assert_eq!(lines, ["a", "Supercalifragilisticexpialidocious", "b"]);
+    assert!(p.lines[1].width > 60.0);
+}
+
+#[test]
+fn breaking_anywhere_fills_each_line() {
+    let text = "ab Supercalifragilisticexpialidocious and more words";
+    let style = |break_words| ParagraphStyle {
+        width: Some(90.0),
+        break_words,
+        ..ParagraphStyle::default()
+    };
+    let anywhere = lay(text, &one(text, 20.0), style(BreakWords::Anywhere));
+    let overflowing = lay(text, &one(text, 20.0), style(BreakWords::Overflowing));
+    // The long word starts on the first line, after "ab ", rather than on a line of its own.
+    assert!(text[anywhere.lines[0].range.clone()].starts_with("ab S"));
+    assert_eq!(text[overflowing.lines[0].range.clone()].trim_end(), "ab");
+    assert!(anywhere.lines.len() <= overflowing.lines.len());
+    let mut joined = String::new();
+    for line in &anywhere.lines {
+        assert!(line.width <= 90.0 + 1e-3, "{} wide", line.width);
+        joined.push_str(&text[line.range.clone()]);
+    }
+    assert_eq!(joined, text, "lines cover the text");
 }
 
 #[test]

@@ -361,6 +361,7 @@ impl GlyphuxLabel {
             align: self.align.into(),
             line_spacing: self.line_spacing,
             base_rtl: None,
+            break_words: glyphux_wgpu::glyphux_gpu::paragraph::BreakWords::Overflowing,
         };
         let size = self.font_size.max(0.01);
         let (width, align) = (self.width, self.align);

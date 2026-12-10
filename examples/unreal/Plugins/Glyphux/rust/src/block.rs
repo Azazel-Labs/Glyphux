@@ -187,6 +187,7 @@ impl GlyphuxTextBlock {
                 align: self.align().into(),
                 line_spacing: self.line_spacing(),
                 base_rtl: None,
+                break_words: glyphux_gpu::paragraph::BreakWords::Overflowing,
             },
             underline_links: self.underline_links(),
         }

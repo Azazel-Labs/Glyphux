@@ -62,6 +62,21 @@ pub struct ParagraphStyle {
     pub line_spacing: f32,
     /// Paragraph direction: `None` detects it from each paragraph's first strong character.
     pub base_rtl: Option<bool>,
+    /// Where lines may break inside a word, as CSS's `overflow-wrap` and `word-break` say.
+    pub break_words: BreakWords,
+}
+
+/// Where a wrapping paragraph's lines may break besides its break opportunities (spaces, hyphens, and the like).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+pub enum BreakWords {
+    /// A word wider than the line breaks between its clusters (CSS `overflow-wrap: break-word`).
+    #[default]
+    Overflowing,
+    /// Never inside a word: one wider than the line overflows it (CSS `overflow-wrap: normal`).
+    Never,
+    /// Between any two clusters, wherever the line runs out (CSS `word-break: break-all`, `overflow-wrap:
+    /// anywhere`).
+    Anywhere,
 }
 
 impl Default for ParagraphStyle {
@@ -72,6 +87,7 @@ impl Default for ParagraphStyle {
             align: Align::Start,
             line_spacing: 1.0,
             base_rtl: None,
+            break_words: BreakWords::Overflowing,
         }
     }
 }
@@ -495,9 +511,9 @@ pub fn ascii_line_into<T>(
 }
 
 /// Breaks paragraph `t` into lines greedily at `width`, from each byte's advance (pixels), into `lines`:
-/// at its break opportunities, or between clusters inside a word wider than the line. `unbroken` says it fits
-/// on one line with no mandatory break, so its opportunities aren't looked for.
-fn break_lines(t: &str, advance: &[f32], width: f32, unbroken: bool, lines: &mut Vec<Range<usize>>) {
+/// at its break opportunities, and between clusters as `words` lets. `unbroken` says it fits on one line
+/// with no mandatory break, so its opportunities aren't looked for.
+fn break_lines(t: &str, advance: &[f32], width: f32, words: BreakWords, unbroken: bool, lines: &mut Vec<Range<usize>>) {
     lines.clear();
     let mut line_start = 0;
     let mut line_width = 0.0f32;
@@ -513,12 +529,33 @@ fn break_lines(t: &str, advance: &[f32], width: f32, unbroken: bool, lines: &mut
         let seg = prev..bo;
         let w = seg_width(seg.clone());
         let visible = w - trailing_space(seg.clone());
+        if words == BreakWords::Anywhere && line_width + visible > width {
+            // Fill the line, breaking between clusters where it runs out; spaces at its end hang.
+            let mut x = line_width;
+            for (o, c) in t[seg.clone()].char_indices() {
+                let o = seg.start + o;
+                if x + advance[o] > width && x > 0.0 && advance[o] > 0.0 && !c.is_whitespace() {
+                    lines.push(line_start..o);
+                    line_start = o;
+                    x = 0.0;
+                }
+                x += advance[o];
+            }
+            line_width = x;
+            prev = bo;
+            if kind == BreakOpportunity::Mandatory && bo < t.len() {
+                lines.push(line_start..bo);
+                line_start = bo;
+                line_width = 0.0;
+            }
+            continue;
+        }
         if line_width + visible > width && line_width > 0.0 {
             lines.push(line_start..prev);
             line_start = prev;
             line_width = 0.0;
         }
-        if visible > width && line_width == 0.0 {
+        if visible > width && line_width == 0.0 && words != BreakWords::Never {
             // A word wider than the line: break between its clusters.
             let mut x = 0.0;
             let mut cut = seg.start;
@@ -573,7 +610,7 @@ fn wrap_ascii(
     sc.advance
         .extend(sc.measured.iter().map(|g| g.advance * size + span.letter_spacing));
     sc.advance.push(0.0);
-    break_lines(t, &sc.advance, width, false, &mut sc.lines);
+    break_lines(t, &sc.advance, width, style.break_words, false, &mut sc.lines);
     let (a, d, h) = line_metrics(font, size, style.line_spacing);
     let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
     let height = 0.0f32.max(h).max(ascent + descent);
@@ -740,7 +777,7 @@ fn layout_paragraph(
     let unbroken = shortcuts
         && !t.contains(MANDATORY)
         && (width == f32::INFINITY || sc.advance.iter().filter(|&&a| a > 0.0).sum::<f32>() <= width);
-    break_lines(t, &sc.advance, width, unbroken, &mut sc.lines);
+    break_lines(t, &sc.advance, width, style.break_words, unbroken, &mut sc.lines);
     // A left-to-right paragraph on one line is shaped exactly as it was measured: the same
     // pieces with the same context.
     let reuse = ltr && sc.lines.len() == 1 && sc.lines[0] == (0..t.len());
