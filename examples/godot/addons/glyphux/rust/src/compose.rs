@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use glyphux_wgpu::ShapingFont;
-use glyphux_wgpu::glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span};
+use glyphux_wgpu::glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span, VerticalAlign};
 use godot::classes::{CanvasItem, Curve2D, Font};
 use godot::prelude::*;
 use godot::tools::try_load;
@@ -314,6 +314,7 @@ pub fn rich_content(
             style: (out.styles.len() - 1) as u32,
             letter_spacing: 0.0,
             inline_box: None,
+            vertical_align: VerticalAlign::default(),
         });
     }
     out

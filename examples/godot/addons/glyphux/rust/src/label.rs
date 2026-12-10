@@ -6,7 +6,7 @@
 //! of the frame (see `server`). Changes of text, fonts or box lay the text out again; the
 //! others only place its glyphs again.
 
-use glyphux_wgpu::glyphux_gpu::paragraph::{ParagraphStyle, Span};
+use glyphux_wgpu::glyphux_gpu::paragraph::{ParagraphStyle, Span, VerticalAlign};
 use glyphux_wgpu::text::Align as TextAlign;
 use godot::classes::notify::CanvasItemNotification;
 use godot::classes::{CanvasItem, Curve2D, Font, INode2D, Node2D};
@@ -380,6 +380,7 @@ impl GlyphuxLabel {
                     style: 0,
                     letter_spacing: 0.0,
                     inline_box: None,
+                    vertical_align: VerticalAlign::default(),
                 }];
                 core.layout(s, &text, &spans, vec![fonts], vec![style.clone()], &paragraph);
             } else {

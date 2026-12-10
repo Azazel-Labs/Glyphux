@@ -33,6 +33,26 @@ pub struct InlineBox {
     pub descent: f32,
 }
 
+/// Where a span sits up and down in its line (CSS's `vertical-align`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VerticalAlign {
+    /// Its baseline this many pixels above the line's (below it if negative). `Raise(0.0)`, the default, sits on
+    /// the baseline; CSS's `middle`, `sub`, `super`, `text-top`, `text-bottom`, lengths and percentages are all a
+    /// raise the caller works out from its fonts.
+    Raise(f32),
+    /// Its top at the top of the line (CSS's `top`): a text span's line height, a box's ascent and descent. The
+    /// line grows to hold it if it's taller than the rest of the line.
+    Top,
+    /// Its bottom at the bottom of the line (CSS's `bottom`).
+    Bottom,
+}
+
+impl Default for VerticalAlign {
+    fn default() -> Self {
+        Self::Raise(0.0)
+    }
+}
+
 /// The glyph id of an [`InlineBox`]'s place in [`Paragraphs::glyphs`]: nothing to draw, the box's left edge at its
 /// `x`, the baseline at its `y`, its width its `advance`, and its span's start its `cluster`.
 pub const INLINE_BOX: u32 = u32::MAX;
@@ -53,6 +73,9 @@ pub struct Span {
     /// A box in place of the span's text, which isn't shaped: usually one U+FFFC (object replacement character),
     /// which lines break before and after. It's laid out as one glyph, [`INLINE_BOX`].
     pub inline_box: Option<InlineBox>,
+    /// Where the span sits up and down in its line: its glyphs (or box) raised, or at the line's top or bottom.
+    /// Lines grow to hold it.
+    pub vertical_align: VerticalAlign,
 }
 
 /// The spacing after glyph `i` of a piece's `glyphs`: `spacing` when it ends its cluster, else none.
@@ -178,6 +201,68 @@ pub(crate) struct Scratch {
     lines: Vec<Range<usize>>,
     scripts: Vec<(Range<usize>, Option<harfrust::Script>)>,
     pieces: Vec<(Range<usize>, usize)>,
+    /// A line's glyphs at its top or bottom, with how far each piece reaches above and below its baseline.
+    aligned: Vec<Aligned>,
+}
+
+/// Glyphs of a line placed by its top or bottom, not its baseline: see [`VerticalAlign::Top`].
+struct Aligned {
+    glyphs: Range<usize>,
+    top: bool,
+    above: f32,
+    below: f32,
+}
+
+/// How tall a line is, as its pieces are placed.
+#[derive(Default)]
+struct LineFit {
+    /// The tallest ascent, descent and line height of its text on the baseline.
+    ascent: f32,
+    descent: f32,
+    height: f32,
+    /// How far its boxes and raised text reach above and below the baseline, if it has any.
+    boxes: Option<(f32, f32)>,
+}
+
+impl LineFit {
+    fn reach(&mut self, above: f32, below: f32) {
+        let (a, b) = self.boxes.get_or_insert((0.0, 0.0));
+        *a = a.max(above);
+        *b = b.max(below);
+    }
+
+    /// Fits text placed as `glyphs`, with its font's ascent, descent and line height, aligned by `align`.
+    fn text(
+        &mut self,
+        (a, d, h): (f32, f32, f32),
+        align: VerticalAlign,
+        glyphs: Range<usize>,
+        aligned: &mut Vec<Aligned>,
+    ) {
+        match align {
+            VerticalAlign::Raise(0.0) => {
+                self.ascent = self.ascent.max(a);
+                self.descent = self.descent.max(d);
+                self.height = self.height.max(h);
+            }
+            VerticalAlign::Raise(r) => {
+                // Its line box, half the leading above and half below, raised.
+                let h = h.max(a + d);
+                let above = 0.5 * (h - a - d) + a;
+                self.reach(above + r, h - above - r);
+            }
+            VerticalAlign::Top | VerticalAlign::Bottom => {
+                let h = h.max(a + d);
+                let above = 0.5 * (h - a - d) + a;
+                aligned.push(Aligned {
+                    glyphs,
+                    top: align == VerticalAlign::Top,
+                    above,
+                    below: h - above,
+                });
+            }
+        }
+    }
 }
 
 /// Whether a character can make text right to left, or embed or isolate it: what the bidi
@@ -314,6 +399,7 @@ fn simple_ascii(
     let [span] = spans else { return None };
     if !shortcuts
         || span.inline_box.is_some()
+        || span.vertical_align != VerticalAlign::default()
         || text.is_empty()
         || style.base_rtl == Some(true)
         || span.range.start > 0
@@ -818,9 +904,8 @@ fn layout_paragraph(
     for line in sc.lines.iter().cloned() {
         let first = out.glyphs.len();
         let mut pen = 0.0f32;
-        let (mut ascent, mut descent, mut height) = (0.0f32, 0.0f32, 0.0f32);
-        // How far its boxes reach above and below the baseline, if it has any.
-        let mut boxes: Option<(f32, f32)> = None;
+        let mut fit = LineFit::default();
+        sc.aligned.clear();
         // Left-to-right text is one run per line.
         let (levels, runs) = match (&bidi, &bpara) {
             (Some(b), Some(p)) => b.visual_runs(p, line.clone()),
@@ -828,24 +913,27 @@ fn layout_paragraph(
         };
         if reuse {
             // Its measured pieces in order, each in its item's font and size.
-            let mut last = usize::MAX;
+            let (mut last, mut m) = (usize::MAX, (0.0, 0.0, 0.0));
             for (glyphs, k) in sc.segments.iter().cloned() {
                 let item = &sc.items[k];
                 let span = &spans[item.span];
                 if let Some(b) = span.inline_box {
-                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut boxes);
+                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut fit, &mut sc.aligned);
                     continue;
                 }
                 if k != last {
                     last = k;
                     let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
-                    let (a, d, h) = line_metrics(font, span.size, style.line_spacing);
-                    ascent = ascent.max(a);
-                    descent = descent.max(d);
-                    height = height.max(h);
+                    m = line_metrics(font, span.size, style.line_spacing);
                 }
-                let glyphs = &sc.measured[glyphs];
+                let (glyphs, from) = (&sc.measured[glyphs], out.glyphs.len());
                 pen = place(out, glyphs, item, span, fonts.len(), pen, para.start);
+                fit.text(
+                    m,
+                    span.vertical_align,
+                    raise(out, from, span.vertical_align),
+                    &mut sc.aligned,
+                );
             }
         }
         let whole = [line.clone()];
@@ -869,14 +957,12 @@ fn layout_paragraph(
                 let item = &sc.items[k];
                 let span = &spans[item.span];
                 if let Some(b) = span.inline_box {
-                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut boxes);
+                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut fit, &mut sc.aligned);
                     continue;
                 }
                 let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
-                let (a, d, h) = line_metrics(font, span.size, style.line_spacing);
-                ascent = ascent.max(a);
-                descent = descent.max(d);
-                height = height.max(h);
+                let m = line_metrics(font, span.size, style.line_spacing);
+                let from = out.glyphs.len();
                 shaper.script_runs_into(t, piece, &mut sc.scripts);
                 if run_rtl {
                     sc.scripts.reverse();
@@ -886,6 +972,12 @@ fn layout_paragraph(
                     shaper.shape_piece(font, t, r, line.clone(), run_rtl, script, 0.0, &mut sc.glyphs);
                     pen = place(out, &sc.glyphs, item, span, fonts.len(), pen, para.start);
                 }
+                fit.text(
+                    m,
+                    span.vertical_align,
+                    raise(out, from, span.vertical_align),
+                    &mut sc.aligned,
+                );
             }
         }
         // Trailing spaces hang: they sit at the logical end (visually right of a
@@ -901,11 +993,18 @@ fn layout_paragraph(
         } else {
             (0.0, pen - hang)
         };
+        let LineFit {
+            ascent,
+            descent,
+            height,
+            boxes,
+        } = fit;
         let mut height = height.max(ascent + descent);
         let mut above = 0.5 * (height - ascent - descent) + ascent;
-        if let Some((box_above, box_below)) = boxes {
+        if boxes.is_some() || !sc.aligned.is_empty() {
+            let (box_above, box_below) = boxes.unwrap_or_default();
             // The paragraph's first span sets the line's least height, as CSS's strut does, then its text and
-            // boxes all sit on the baseline: the line reaches as far above and below it as any of them.
+            // boxes all sit by the baseline: the line reaches as far above and below it as any of them.
             let span = &spans[span_at(spans, para.start)];
             let (strut_above, strut_height) =
                 metrics(fonts[span.fonts.min(fonts.len() - 1)][0], span.size, style.line_spacing);
@@ -913,10 +1012,30 @@ fn layout_paragraph(
             above = above.max(strut_above).max(box_above);
             height = above + below;
         }
+        // Pieces at its top or bottom: a taller one makes it taller, down from its top or up from its bottom.
+        let tallest = |top| {
+            sc.aligned
+                .iter()
+                .filter(|a| a.top == top)
+                .map(|a| a.above + a.below)
+                .fold(0.0, f32::max)
+        };
+        let bottoms = tallest(false);
+        if bottoms > height {
+            above += bottoms - height;
+            height = bottoms;
+        }
+        height = height.max(tallest(true));
         let baseline = top + above;
         let n = out.glyphs.len();
         for g in &mut out.glyphs[first..n] {
             g.y += baseline;
+        }
+        for a in &sc.aligned {
+            let own = if a.top { top + a.above } else { top + height - a.below };
+            for g in &mut out.glyphs[a.glyphs.clone()] {
+                g.y += own - baseline;
+            }
         }
         out.lines.push(LaidLine {
             range: para.start + line.start..para.start + line.end,
@@ -967,8 +1086,21 @@ fn place(
     pen + advance * span.size + spaced
 }
 
-/// Appends `b`'s glyph (see [`INLINE_BOX`]) to `out` at `pen` and returns the pen after it, keeping in `reach` how
-/// far the line's boxes reach above and below the baseline.
+/// Raises the glyphs `out` has from `from` on by `align`'s raise, and returns their range.
+fn raise(out: &mut Paragraphs, from: usize, align: VerticalAlign) -> Range<usize> {
+    let n = out.glyphs.len();
+    if let VerticalAlign::Raise(r) = align
+        && r != 0.0
+    {
+        for g in &mut out.glyphs[from..n] {
+            g.y -= r;
+        }
+    }
+    from..n
+}
+
+/// Appends `b`'s glyph (see [`INLINE_BOX`]) to `out` at `pen` and returns the pen after it, fitting the line to it.
+#[allow(clippy::too_many_arguments)]
 fn place_box(
     out: &mut Paragraphs,
     b: &InlineBox,
@@ -976,8 +1108,10 @@ fn place_box(
     span: &Span,
     font_lists: usize,
     pen: f32,
-    reach: &mut Option<(f32, f32)>,
+    fit: &mut LineFit,
+    aligned: &mut Vec<Aligned>,
 ) -> f32 {
+    let at = out.glyphs.len();
     out.glyphs.push(LaidGlyph {
         fonts: span.fonts.min(font_lists - 1),
         font: item.font,
@@ -989,9 +1123,18 @@ fn place_box(
         style: span.style,
         cluster: item.range.start,
     });
-    let (above, below) = reach.get_or_insert((0.0, 0.0));
-    *above = above.max(b.ascent);
-    *below = below.max(b.descent);
+    match span.vertical_align {
+        VerticalAlign::Raise(r) => {
+            out.glyphs[at].y = -r;
+            fit.reach(b.ascent + r, b.descent - r);
+        }
+        align => aligned.push(Aligned {
+            glyphs: at..at + 1,
+            top: align == VerticalAlign::Top,
+            above: b.ascent,
+            below: b.descent,
+        }),
+    }
     pen + b.width
 }
 
@@ -1040,6 +1183,7 @@ mod tests {
             style: 0,
             letter_spacing: 0.0,
             inline_box: None,
+            vertical_align: VerticalAlign::default(),
         };
         let mut simple = |text: &str, spans: &[Span], style: &ParagraphStyle| {
             let input = Input {
@@ -1084,6 +1228,7 @@ mod tests {
                     style: 3,
                     letter_spacing,
                     inline_box: None,
+                    vertical_align: VerticalAlign::default(),
                 }];
                 let style = ParagraphStyle {
                     line_spacing,
@@ -1206,6 +1351,7 @@ mod tests {
                 style: 0,
                 letter_spacing,
                 inline_box: None,
+                vertical_align: VerticalAlign::default(),
             }];
             for w in (2..240).step_by(3) {
                 let style = ParagraphStyle {
@@ -1264,6 +1410,7 @@ mod tests {
                     style: 0,
                     letter_spacing,
                     inline_box: None,
+                    vertical_align: VerticalAlign::default(),
                 }];
                 layout(
                     shaper,
@@ -1374,6 +1521,7 @@ mod tests {
                 style,
                 letter_spacing,
                 inline_box: None,
+                vertical_align: VerticalAlign::default(),
             };
             let spans_sets = [
                 vec![span(0..text.len(), 0, 16.0, 0, 0.0)],

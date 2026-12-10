@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use ferreal::Obj;
 use glyphux_gpu::ShapingFont;
-use glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span};
+use glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span, VerticalAlign};
 
 use crate::FontFace;
 use crate::bbcode::{self, Attrs};
@@ -354,6 +354,7 @@ pub fn rich_content(
             style: (out.styles.len() - 1) as u32,
             letter_spacing: 0.0,
             inline_box: None,
+            vertical_align: VerticalAlign::default(),
         });
     }
     out
@@ -370,6 +371,7 @@ pub fn plain_content(text: &str, font: Obj<FontFace>, wght: Option<f32>, style: 
             style: 0,
             letter_spacing: 0.0,
             inline_box: None,
+            vertical_align: VerticalAlign::default(),
         }],
         fonts: vec![(font, wght.map(f32::to_bits))],
         styles: vec![style.clone()],

@@ -2,7 +2,9 @@
 #![cfg(feature = "shaping")]
 use std::sync::Arc;
 
-use glyphux_gpu::paragraph::{BreakWords, INLINE_BOX, InlineBox, LaidGlyph, ParagraphStyle, Paragraphs, Span, layout};
+use glyphux_gpu::paragraph::{
+    BreakWords, INLINE_BOX, InlineBox, LaidGlyph, ParagraphStyle, Paragraphs, Span, VerticalAlign, layout,
+};
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
 
@@ -26,6 +28,7 @@ fn one(text: &str, size: f32) -> Vec<Span> {
         style: 0,
         letter_spacing: 0.0,
         inline_box: None,
+        vertical_align: VerticalAlign::default(),
     }]
 }
 
@@ -41,6 +44,7 @@ fn with_box(before: &str, b: InlineBox, after: &str, size: f32) -> (String, Vec<
         style: 0,
         letter_spacing: 0.0,
         inline_box,
+        vertical_align: VerticalAlign::default(),
     };
     let spans = vec![span(0..at, None), span(at..end, Some(b)), span(end..text.len(), None)];
     (text, spans)
@@ -114,6 +118,102 @@ fn lines_break_around_inline_boxes() {
     assert!(middle.height >= p.lines[0].height);
     let at = p.glyphs.iter().find(|g| g.glyph == INLINE_BOX).unwrap();
     assert_eq!(at.y, middle.baseline);
+}
+
+/// `with_box`, its box aligned by `align`.
+fn with_aligned_box(b: InlineBox, align: VerticalAlign) -> (String, Vec<Span>) {
+    let (text, mut spans) = with_box("ab", b, "cd", 20.0);
+    spans[1].vertical_align = align;
+    (text, spans)
+}
+
+fn box_of(p: &Paragraphs) -> &LaidGlyph {
+    p.glyphs.iter().find(|g| g.glyph == INLINE_BOX).unwrap()
+}
+
+#[test]
+fn raised_text_sits_above_the_baseline_and_makes_its_line_taller() {
+    let mut spans = one("abcd", 20.0);
+    spans[0].range = 0..2;
+    spans.push(Span {
+        range: 2..4,
+        vertical_align: VerticalAlign::Raise(5.0),
+        ..spans[0].clone()
+    });
+    let p = lay("abcd", &spans, ParagraphStyle::default());
+    let plain = lay("abcd", &one("abcd", 20.0), ParagraphStyle::default());
+    let (l, flat) = (&p.lines[0], &plain.lines[0]);
+    let a = &p.glyphs[0];
+    let c = p.glyphs.iter().find(|g| g.cluster == 2).unwrap();
+    assert_eq!(a.y, l.baseline);
+    assert!((c.y - (l.baseline - 5.0)).abs() < 1e-3, "{} vs {}", c.y, l.baseline);
+    assert!(
+        (l.height - (flat.height + 5.0)).abs() < 1e-3,
+        "{} vs {}",
+        l.height,
+        flat.height
+    );
+    assert!((l.baseline - l.top - (flat.baseline - flat.top + 5.0)).abs() < 1e-3);
+    // Lowered, it reaches below instead: the baseline stays put.
+    spans[1].vertical_align = VerticalAlign::Raise(-5.0);
+    let p = lay("abcd", &spans, ParagraphStyle::default());
+    let l = &p.lines[0];
+    assert!((l.baseline - l.top - (flat.baseline - flat.top)).abs() < 1e-3);
+    assert!((l.height - (flat.height + 5.0)).abs() < 1e-3);
+}
+
+#[test]
+fn a_raised_box_moves_its_place() {
+    let b = InlineBox {
+        width: 10.0,
+        ascent: 10.0,
+        descent: 0.0,
+    };
+    let (text, spans) = with_aligned_box(b, VerticalAlign::Raise(-4.0));
+    let p = lay(&text, &spans, ParagraphStyle::default());
+    assert!((box_of(&p).y - (p.lines[0].baseline + 4.0)).abs() < 1e-3);
+}
+
+#[test]
+fn boxes_at_the_top_or_bottom_of_their_line() {
+    let plain = lay("abcd", &one("abcd", 20.0), ParagraphStyle::default());
+    let flat = &plain.lines[0];
+    let above = flat.baseline - flat.top;
+    // A short box at the top: its top on the line's, the line as it was.
+    let short = InlineBox {
+        width: 10.0,
+        ascent: 5.0,
+        descent: 0.0,
+    };
+    let (text, spans) = with_aligned_box(short, VerticalAlign::Top);
+    let p = lay(&text, &spans, ParagraphStyle::default());
+    let l = &p.lines[0];
+    assert!((box_of(&p).y - (l.top + 5.0)).abs() < 1e-3);
+    assert!((l.height - flat.height).abs() < 1e-3);
+    // At the bottom: its bottom on the line's.
+    let (text, spans) = with_aligned_box(short, VerticalAlign::Bottom);
+    let p = lay(&text, &spans, ParagraphStyle::default());
+    let l = &p.lines[0];
+    assert!((box_of(&p).y - (l.top + l.height)).abs() < 1e-3);
+    // A tall one at the top grows the line down, the text's baseline where it was.
+    let tall = InlineBox {
+        width: 10.0,
+        ascent: 50.0,
+        descent: 10.0,
+    };
+    let (text, spans) = with_aligned_box(tall, VerticalAlign::Top);
+    let p = lay(&text, &spans, ParagraphStyle::default());
+    let l = &p.lines[0];
+    assert!((l.height - 60.0).abs() < 1e-3, "{} tall", l.height);
+    assert!((l.baseline - l.top - above).abs() < 1e-3);
+    assert!((box_of(&p).y - (l.top + 50.0)).abs() < 1e-3);
+    // At the bottom, it grows the line up: the text's baseline moves down with the line's bottom.
+    let (text, spans) = with_aligned_box(tall, VerticalAlign::Bottom);
+    let p = lay(&text, &spans, ParagraphStyle::default());
+    let l = &p.lines[0];
+    assert!((l.height - 60.0).abs() < 1e-3);
+    assert!((l.top + l.height - l.baseline - (flat.height - above)).abs() < 1e-3);
+    assert!((box_of(&p).y - (l.top + 50.0)).abs() < 1e-3);
 }
 
 #[test]
@@ -231,6 +331,7 @@ fn mixed_sizes_share_a_line() {
             style: 1,
             letter_spacing: 0.0,
             inline_box: None,
+            vertical_align: VerticalAlign::default(),
         },
         Span {
             range: 6..9,
@@ -239,6 +340,7 @@ fn mixed_sizes_share_a_line() {
             style: 2,
             letter_spacing: 0.0,
             inline_box: None,
+            vertical_align: VerticalAlign::default(),
         },
     ];
     let p = lay(text, &spans, ParagraphStyle::default());
