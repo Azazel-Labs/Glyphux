@@ -187,6 +187,20 @@ pub struct LaidLine {
     /// Height of the line box.
     pub height: f32,
     pub rtl: bool,
+    /// How far in from the box's left and right edges (pixels) the space the line is set in starts: 0 unless a
+    /// [`Band`] beside it narrows it.
+    pub inset: [f32; 2],
+}
+
+/// A stretch of the box, from `top` to `bottom` (pixels, y down from the top of the first line), where lines
+/// are set narrower: `left` and `right` in from its edges (pixels), as CSS sets lines beside floats. Where bands
+/// overlap, a line keeps clear of all of them. A line too narrow for its first word there moves down past them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band {
+    pub top: f32,
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
 }
 
 /// Laid out text.
@@ -221,6 +235,8 @@ pub(crate) struct Scratch {
     lines: Vec<Range<usize>>,
     scripts: Vec<(Range<usize>, Option<harfrust::Script>)>,
     pieces: Vec<(Range<usize>, usize)>,
+    /// Lines broken again from a line's start, at the room [`Band`]s leave it.
+    rest: Vec<Range<usize>>,
     /// A line's glyphs at its top or bottom, with how far each piece reaches above and below its baseline.
     aligned: Vec<Aligned>,
 }
@@ -337,6 +353,32 @@ pub fn layout_into(
         spans,
         fonts,
         style,
+        bands: &[],
+        shortcuts: true,
+    };
+    lay_out(shaper, &input, can_draw, out);
+}
+
+/// [`layout_into`] with lines set beside `bands`: each wrapping line in the room they leave where it sits, and
+/// aligned in that room. Without a width or wrapping, bands change nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_around_into(
+    shaper: &mut Shaper,
+    text: &str,
+    spans: &[Span],
+    fonts: &[&[&ShapingFont]],
+    style: &ParagraphStyle,
+    bands: &[Band],
+    can_draw: impl FnMut(&ShapingFont, char) -> bool,
+    out: &mut Paragraphs,
+) {
+    let wraps = style.wrap && style.width.is_some();
+    let input = Input {
+        text,
+        spans,
+        fonts,
+        style,
+        bands: if wraps { bands } else { &[] },
         shortcuts: true,
     };
     lay_out(shaper, &input, can_draw, out);
@@ -350,6 +392,8 @@ struct Input<'a> {
     spans: &'a [Span],
     fonts: &'a [&'a [&'a ShapingFont]],
     style: &'a ParagraphStyle,
+    /// Where lines are set narrower: empty without a width and wrapping.
+    bands: &'a [Band],
     shortcuts: bool,
 }
 
@@ -384,11 +428,14 @@ fn lay_out(
     out.width = style.width.unwrap_or(widest);
     // Alignment once the box is known.
     for line in &mut out.lines {
-        let shift = match (style.align, line.rtl) {
-            (Align::Start, false) | (Align::End, true) => 0.0,
-            (Align::Start, true) | (Align::End, false) => out.width - line.width,
-            (Align::Center, _) => 0.5 * (out.width - line.width),
-        } - line.x;
+        let [left, right] = line.inset;
+        let room = out.width - left - right;
+        let shift =
+            left + match (style.align, line.rtl) {
+                (Align::Start, false) | (Align::End, true) => 0.0,
+                (Align::Start, true) | (Align::End, false) => room - line.width,
+                (Align::Center, _) => 0.5 * (room - line.width),
+            } - line.x;
         if shift != 0.0 {
             for g in &mut out.glyphs[line.glyphs.clone()] {
                 g.x += shift;
@@ -414,10 +461,12 @@ fn simple_ascii(
         spans,
         fonts,
         style,
+        bands,
         shortcuts,
     } = *input;
     let [span] = spans else { return None };
     if !shortcuts
+        || !bands.is_empty()
         || span.inline_box.is_some()
         || span.vertical_align != VerticalAlign::default()
         || span.edges != [0.0; 2]
@@ -478,6 +527,7 @@ fn simple_ascii(
         baseline,
         height,
         rtl: false,
+        inset: [0.0; 2],
     });
     Some(top + height)
 }
@@ -777,6 +827,7 @@ fn wrap_ascii(
             baseline,
             height,
             rtl: false,
+            inset: [0.0; 2],
         });
         top += height;
     }
@@ -802,6 +853,7 @@ fn layout_paragraph(
         spans,
         fonts,
         style,
+        bands,
         shortcuts,
     } = *input;
     let t = &text[para.clone()];
@@ -820,6 +872,7 @@ fn layout_paragraph(
             baseline: top + ascent,
             height,
             rtl: false,
+            inset: [0.0; 2],
         });
         return top + height;
     }
@@ -930,9 +983,49 @@ fn layout_paragraph(
     break_lines(t, &sc.advance, width, style.break_words, unbroken, &mut sc.lines);
     // A left-to-right paragraph on one line is shaped exactly as it was measured: the same
     // pieces with the same context.
-    let reuse = ltr && sc.lines.len() == 1 && sc.lines[0] == (0..t.len());
+    let reuse = ltr && bands.is_empty() && sc.lines.len() == 1 && sc.lines[0] == (0..t.len());
+    // Beside bands, the lines from each one on are broken again at the room it has where it sits, found with the
+    // paragraph's first span's line height (as CSS's strut).
+    let strut = (!bands.is_empty()).then(|| {
+        let span = &spans[span_at(spans, para.start)];
+        metrics(fonts[span.fonts.min(fonts.len() - 1)][0], span.size, style.line_spacing).1
+    });
+    let mut broken_at = width;
+    let mut next = 0;
     // Shape and order each line.
-    for line in sc.lines.iter().cloned() {
+    while next < sc.lines.len() {
+        let mut inset = [0.0f32; 2];
+        if let Some(strut) = strut {
+            let start = sc.lines[next].start;
+            loop {
+                inset = room(bands, top, strut);
+                let space = width - inset[0] - inset[1];
+                if space != broken_at {
+                    break_lines(
+                        &t[start..],
+                        &sc.advance[start..],
+                        space,
+                        style.break_words,
+                        false,
+                        &mut sc.rest,
+                    );
+                    sc.lines.truncate(next);
+                    sc.lines.extend(sc.rest.iter().map(|r| start + r.start..start + r.end));
+                    broken_at = space;
+                }
+                // Too narrow for its first word, it moves down past the bands beside it.
+                if inset == [0.0; 2] || first_word(t, &sc.advance, start, style.break_words) <= space {
+                    break;
+                }
+                top = bands
+                    .iter()
+                    .filter(|b| b.top < top + strut && b.bottom > top)
+                    .map(|b| b.bottom)
+                    .fold(f32::INFINITY, f32::min);
+            }
+        }
+        let line = sc.lines[next].clone();
+        next += 1;
         let first = out.glyphs.len();
         let mut pen = 0.0f32;
         let mut fit = LineFit::default();
@@ -1065,6 +1158,7 @@ fn layout_paragraph(
         let baseline = top + above;
         let n = out.glyphs.len();
         for g in &mut out.glyphs[first..n] {
+            g.x += inset[0];
             g.y += baseline;
         }
         for a in &sc.aligned {
@@ -1076,16 +1170,39 @@ fn layout_paragraph(
         out.lines.push(LaidLine {
             range: para.start + line.start..para.start + line.end,
             glyphs: first..n,
-            x,
+            x: x + inset[0],
             width: w.max(0.0),
             top,
             baseline,
             height,
             rtl: line_rtl,
+            inset,
         });
         top += height;
     }
     top
+}
+
+/// How far in from the box's left and right edges `bands` set a line from `top` to `top + height`.
+fn room(bands: &[Band], top: f32, height: f32) -> [f32; 2] {
+    bands
+        .iter()
+        .filter(|b| b.top < top + height && b.bottom > top)
+        .fold([0.0; 2], |[l, r], b| [l.max(b.left), r.max(b.right)])
+}
+
+/// The width (pixels) of what paragraph `t` must keep on a line starting at byte `start`, from each byte's
+/// `advance`: up to its first break opportunity, trailing spaces hanging, or its first cluster where `words`
+/// lets lines break anywhere.
+fn first_word(t: &str, advance: &[f32], start: usize, words: BreakWords) -> f32 {
+    let rest = &t[start..];
+    let end = if words == BreakWords::Anywhere {
+        rest.char_indices().nth(1).map_or(rest.len(), |(i, _)| i)
+    } else {
+        linebreaks(rest).next().map_or(rest.len(), |(bo, _)| bo)
+    };
+    let kept = rest[..end].trim_end_matches(char::is_whitespace).len();
+    advance[start..start + kept].iter().sum()
 }
 
 /// Characters that end a line wherever they are (UAX #14 classes BK, CR, LF and NL).
@@ -1228,6 +1345,7 @@ mod tests {
                 spans,
                 fonts,
                 style,
+                bands: &[],
                 shortcuts: true,
             };
             lay_out(&mut shaper, &input, ShapingFont::has_glyph, &mut out);
@@ -1402,6 +1520,7 @@ mod tests {
                     spans: &spans,
                     fonts,
                     style: &style,
+                    bands: &[],
                     shortcuts,
                 };
                 let (mut slow, mut fast) = (Paragraphs::default(), Paragraphs::default());
@@ -1580,6 +1699,7 @@ mod tests {
                         spans,
                         fonts,
                         style,
+                        bands: &[],
                         shortcuts,
                     };
                     let mut slow = Paragraphs::default();
@@ -1593,5 +1713,118 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Lines beside bands are set in the room they leave, aligned in it, and moved down past them when their
+    /// first word doesn't fit; below them, lines are as wide as the box.
+    #[test]
+    fn lines_wrap_around_bands() {
+        let latin = font(0, "InterVariable-Latin.ttf");
+        let list: &[&ShapingFont] = &[&latin];
+        let fonts: &[&[&ShapingFont]] = &[list];
+        let mut shaper = Shaper::new();
+        let text = "Lines set beside a float run in the room it leaves them, then take the whole width below it once                     they're past its bottom, as a page of text set around a picture does.";
+        let spans = [Span {
+            range: 0..text.len(),
+            fonts: 0,
+            size: 16.0,
+            style: 0,
+            letter_spacing: 0.0,
+            inline_box: None,
+            vertical_align: VerticalAlign::default(),
+            edges: [0.0; 2],
+        }];
+        let lay = |shaper: &mut Shaper, align, bands: &[Band]| {
+            let style = ParagraphStyle {
+                width: Some(300.0),
+                align,
+                ..Default::default()
+            };
+            let mut out = Paragraphs::default();
+            layout_around_into(
+                shaper,
+                text,
+                &spans,
+                fonts,
+                &style,
+                bands,
+                ShapingFont::has_glyph,
+                &mut out,
+            );
+            out
+        };
+        let plain = lay(&mut shaper, Align::Start, &[]);
+        let mut usual = Paragraphs::default();
+        let style = ParagraphStyle {
+            width: Some(300.0),
+            ..Default::default()
+        };
+        layout_into(
+            &mut shaper,
+            text,
+            &spans,
+            fonts,
+            &style,
+            ShapingFont::has_glyph,
+            &mut usual,
+        );
+        assert_eq!(plain, usual);
+
+        let band = Band {
+            top: 0.0,
+            bottom: 50.0,
+            left: 120.0,
+            right: 0.0,
+        };
+        let around = lay(&mut shaper, Align::Start, &[band]);
+        assert!(around.lines.len() > plain.lines.len());
+        for line in &around.lines {
+            let beside = line.top < band.bottom;
+            assert_eq!(line.inset, if beside { [120.0, 0.0] } else { [0.0; 2] });
+            assert!(line.x >= line.inset[0] - 1e-3 && line.x + line.width <= 300.0 + 1e-3);
+            for g in &around.glyphs[line.glyphs.clone()] {
+                assert!(g.x >= line.inset[0] - 1e-3, "{line:?}");
+            }
+        }
+        // Each line keeps the words it would have at its own width: the first is as the text broken at 180.
+        let narrow = {
+            let style = ParagraphStyle {
+                width: Some(180.0),
+                ..Default::default()
+            };
+            let mut out = Paragraphs::default();
+            layout_into(
+                &mut shaper,
+                text,
+                &spans,
+                fonts,
+                &style,
+                ShapingFont::has_glyph,
+                &mut out,
+            );
+            out
+        };
+        assert_eq!(around.lines[0].range, narrow.lines[0].range);
+        assert_eq!(around.lines[0].width, narrow.lines[0].width);
+
+        // Aligned to the end, lines beside a right band end at its edge.
+        let right = Band {
+            left: 0.0,
+            right: 100.0,
+            ..band
+        };
+        let end = lay(&mut shaper, Align::End, &[right]);
+        let first = &end.lines[0];
+        assert!((first.x + first.width - 200.0).abs() < 1e-3, "{first:?}");
+        let last = end.lines.last().unwrap();
+        assert!((last.x + last.width - 300.0).abs() < 1e-3, "{last:?}");
+
+        // Too narrow for a word, a line moves down past the band.
+        let wide = Band { left: 290.0, ..band };
+        let below = lay(&mut shaper, Align::Start, &[wide]);
+        assert_eq!(below.lines[0].top, 50.0);
+        assert_eq!(below.lines[0].inset, [0.0; 2]);
+        assert_eq!(below.lines[0].range, plain.lines[0].range);
+        assert!((below.height - plain.height - 50.0).abs() < 1e-3);
     }
 }
