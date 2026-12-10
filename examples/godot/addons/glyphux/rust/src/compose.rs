@@ -315,6 +315,7 @@ pub fn rich_content(
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),
+            edges: [0.0; 2],
         });
     }
     out

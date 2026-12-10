@@ -76,6 +76,10 @@ pub struct Span {
     /// Where the span sits up and down in its line: its glyphs (or box) raised, or at the line's top or bottom.
     /// Lines grow to hold it.
     pub vertical_align: VerticalAlign,
+    /// Pixels before the span's first byte and after its last (CSS's inline padding, borders and margins), in
+    /// logical order: a gap on the line it starts on and the line it ends on, swapped in right-to-left text.
+    /// Lines break as if they were glyphs.
+    pub edges: [f32; 2],
 }
 
 /// The spacing after glyph `i` of a piece's `glyphs`: `spacing` when it ends its cluster, else none.
@@ -85,6 +89,22 @@ fn spacing_after(glyphs: &[ShapedGlyph], i: usize, spacing: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// The gaps (pixels) [`Span::edges`] puts left and right of `piece` (bytes in the text) of `span`: its start
+/// edge where the piece starts the span, its end edge where it ends it, swapped when the piece runs right to left.
+fn edge_gaps(span: &Span, piece: Range<usize>, rtl: bool) -> (f32, f32) {
+    let start = if piece.start == span.range.start {
+        span.edges[0]
+    } else {
+        0.0
+    };
+    let end = if piece.end == span.range.end {
+        span.edges[1]
+    } else {
+        0.0
+    };
+    if rtl { (end, start) } else { (start, end) }
 }
 
 /// How the paragraphs are set.
@@ -196,8 +216,8 @@ pub(crate) struct Scratch {
     glyphs: Vec<ShapedGlyph>,
     /// The measuring pass's glyphs, and which of them each item's script runs made, in order.
     measured: Vec<ShapedGlyph>,
-    /// Measured glyphs per shaped piece, in logical order, with the item each belongs to.
-    segments: Vec<(Range<usize>, usize)>,
+    /// Measured glyphs per shaped piece, in logical order, with its bytes in the text and its item.
+    segments: Vec<(Range<usize>, Range<usize>, usize)>,
     lines: Vec<Range<usize>>,
     scripts: Vec<(Range<usize>, Option<harfrust::Script>)>,
     pieces: Vec<(Range<usize>, usize)>,
@@ -400,6 +420,7 @@ fn simple_ascii(
     if !shortcuts
         || span.inline_box.is_some()
         || span.vertical_align != VerticalAlign::default()
+        || span.edges != [0.0; 2]
         || text.is_empty()
         || style.base_rtl == Some(true)
         || span.range.start > 0
@@ -868,24 +889,34 @@ fn layout_paragraph(
     sc.segments.clear();
     for (k, item) in sc.items.iter().enumerate() {
         let local = item.range.start - para.start..item.range.end - para.start;
-        if let Some(b) = spans[item.span].inline_box {
-            sc.advance[local.start] += b.width;
+        let span = &spans[item.span];
+        let (start, end) = edge_gaps(span, item.range.clone(), false);
+        if let Some(b) = span.inline_box {
+            sc.advance[local.start] += start + b.width + end;
             let at = sc.measured.len();
-            sc.segments.push((at..at, k));
+            sc.segments.push((at..at, item.range.clone(), k));
             continue;
         }
-        let font = fonts[spans[item.span].fonts.min(fonts.len() - 1)][item.font];
-        let (size, spacing) = (spans[item.span].size, spans[item.span].letter_spacing);
+        // The edges count with its first and last characters.
+        sc.advance[local.start] += start;
+        let last = t[..local.end]
+            .char_indices()
+            .next_back()
+            .map_or(local.start, |(i, _)| i);
+        sc.advance[last] += end;
+        let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
+        let (size, spacing) = (span.size, span.letter_spacing);
         shaper.script_runs_into(t, local, &mut sc.scripts);
         for (piece, script) in sc.scripts.iter().cloned() {
             let first = sc.measured.len();
             let rtl = level_rtl(piece.start);
+            let bytes = para.start + piece.start..para.start + piece.end;
             shaper.shape_piece(font, t, piece, 0..t.len(), rtl, script, 0.0, &mut sc.measured);
             let piece = &sc.measured[first..];
             for (i, g) in piece.iter().enumerate() {
                 sc.advance[g.cluster as usize] += g.advance * size + spacing_after(piece, i, spacing);
             }
-            sc.segments.push((first..sc.measured.len(), k));
+            sc.segments.push((first..sc.measured.len(), bytes, k));
         }
     }
     // Greedy line breaking.
@@ -914,11 +945,13 @@ fn layout_paragraph(
         if reuse {
             // Its measured pieces in order, each in its item's font and size.
             let (mut last, mut m) = (usize::MAX, (0.0, 0.0, 0.0));
-            for (glyphs, k) in sc.segments.iter().cloned() {
+            for (glyphs, bytes, k) in sc.segments.iter().cloned() {
                 let item = &sc.items[k];
                 let span = &spans[item.span];
+                let (before, after) = edge_gaps(span, bytes, false);
+                pen += before;
                 if let Some(b) = span.inline_box {
-                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut fit, &mut sc.aligned);
+                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut fit, &mut sc.aligned) + after;
                     continue;
                 }
                 if k != last {
@@ -927,7 +960,7 @@ fn layout_paragraph(
                     m = line_metrics(font, span.size, style.line_spacing);
                 }
                 let (glyphs, from) = (&sc.measured[glyphs], out.glyphs.len());
-                pen = place(out, glyphs, item, span, fonts.len(), pen, para.start);
+                pen = place(out, glyphs, item, span, fonts.len(), pen, para.start) + after;
                 fit.text(
                     m,
                     span.vertical_align,
@@ -956,8 +989,10 @@ fn layout_paragraph(
             for (piece, k) in sc.pieces.iter().cloned() {
                 let item = &sc.items[k];
                 let span = &spans[item.span];
+                let (before, after) = edge_gaps(span, para.start + piece.start..para.start + piece.end, run_rtl);
+                pen += before;
                 if let Some(b) = span.inline_box {
-                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut fit, &mut sc.aligned);
+                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut fit, &mut sc.aligned) + after;
                     continue;
                 }
                 let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
@@ -972,6 +1007,7 @@ fn layout_paragraph(
                     shaper.shape_piece(font, t, r, line.clone(), run_rtl, script, 0.0, &mut sc.glyphs);
                     pen = place(out, &sc.glyphs, item, span, fonts.len(), pen, para.start);
                 }
+                pen += after;
                 fit.text(
                     m,
                     span.vertical_align,
@@ -1184,6 +1220,7 @@ mod tests {
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),
+            edges: [0.0; 2],
         };
         let mut simple = |text: &str, spans: &[Span], style: &ParagraphStyle| {
             let input = Input {
@@ -1229,6 +1266,7 @@ mod tests {
                     letter_spacing,
                     inline_box: None,
                     vertical_align: VerticalAlign::default(),
+                    edges: [0.0; 2],
                 }];
                 let style = ParagraphStyle {
                     line_spacing,
@@ -1352,6 +1390,7 @@ mod tests {
                 letter_spacing,
                 inline_box: None,
                 vertical_align: VerticalAlign::default(),
+                edges: [0.0; 2],
             }];
             for w in (2..240).step_by(3) {
                 let style = ParagraphStyle {
@@ -1411,6 +1450,7 @@ mod tests {
                     letter_spacing,
                     inline_box: None,
                     vertical_align: VerticalAlign::default(),
+                    edges: [0.0; 2],
                 }];
                 layout(
                     shaper,
@@ -1522,6 +1562,7 @@ mod tests {
                 letter_spacing,
                 inline_box: None,
                 vertical_align: VerticalAlign::default(),
+                edges: [0.0; 2],
             };
             let spans_sets = [
                 vec![span(0..text.len(), 0, 16.0, 0, 0.0)],

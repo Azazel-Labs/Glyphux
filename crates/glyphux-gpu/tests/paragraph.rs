@@ -29,6 +29,7 @@ fn one(text: &str, size: f32) -> Vec<Span> {
         letter_spacing: 0.0,
         inline_box: None,
         vertical_align: VerticalAlign::default(),
+        edges: [0.0; 2],
     }]
 }
 
@@ -45,6 +46,7 @@ fn with_box(before: &str, b: InlineBox, after: &str, size: f32) -> (String, Vec<
         letter_spacing: 0.0,
         inline_box,
         vertical_align: VerticalAlign::default(),
+        edges: [0.0; 2],
     };
     let spans = vec![span(0..at, None), span(at..end, Some(b)), span(end..text.len(), None)];
     (text, spans)
@@ -332,6 +334,7 @@ fn mixed_sizes_share_a_line() {
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),
+            edges: [0.0; 2],
         },
         Span {
             range: 6..9,
@@ -341,6 +344,7 @@ fn mixed_sizes_share_a_line() {
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),
+            edges: [0.0; 2],
         },
     ];
     let p = lay(text, &spans, ParagraphStyle::default());
@@ -405,4 +409,111 @@ fn aligns_without_wrapping() {
         (l.x + l.width - 100.0).abs() < 1e-3,
         "right-aligned past the box's left edge"
     );
+}
+
+/// `text` in one span at 20 px, but bytes `edged` in a second with `edges`.
+fn edged(text: &str, edged: std::ops::Range<usize>, edges: [f32; 2]) -> Vec<Span> {
+    let base = one(text, 20.0).remove(0);
+    let mut spans = Vec::new();
+    if edged.start > 0 {
+        spans.push(Span {
+            range: 0..edged.start,
+            ..base.clone()
+        });
+    }
+    spans.push(Span {
+        range: edged.clone(),
+        edges,
+        ..base.clone()
+    });
+    if edged.end < text.len() {
+        spans.push(Span {
+            range: edged.end..text.len(),
+            ..base
+        });
+    }
+    spans
+}
+
+fn x_of(p: &Paragraphs, cluster: usize) -> f32 {
+    p.glyphs.iter().find(|g| g.cluster == cluster).unwrap().x
+}
+
+#[test]
+fn span_edges_move_the_text_after_them() {
+    let plain = lay("abcdef", &one("abcdef", 20.0), ParagraphStyle::default());
+    let p = lay(
+        "abcdef",
+        &edged("abcdef", 2..4, [10.0, 20.0]),
+        ParagraphStyle::default(),
+    );
+    assert_eq!(p.lines.len(), 1);
+    assert!(
+        (x_of(&p, 1) - x_of(&plain, 1)).abs() < 1e-3,
+        "before the span, as it was"
+    );
+    assert!(
+        (x_of(&p, 2) - (x_of(&plain, 2) + 10.0)).abs() < 1e-3,
+        "its start edge before it"
+    );
+    assert!((x_of(&p, 3) - (x_of(&plain, 3) + 10.0)).abs() < 1e-3);
+    assert!(
+        (x_of(&p, 4) - (x_of(&plain, 4) + 30.0)).abs() < 1e-3,
+        "and its end edge after it"
+    );
+    assert!((p.lines[0].width - (plain.lines[0].width + 30.0)).abs() < 1e-3);
+}
+
+#[test]
+fn span_edges_take_room_in_the_line_and_go_where_the_span_starts_and_ends() {
+    let text = "aaaa bbbb";
+    let plain = lay(text, &one(text, 20.0), ParagraphStyle::default());
+    let fits = ParagraphStyle {
+        width: Some(plain.lines[0].width + 5.0),
+        wrap: true,
+        ..ParagraphStyle::default()
+    };
+    assert_eq!(lay(text, &one(text, 20.0), fits).lines.len(), 1);
+    // An end edge wider than the room left wraps the last word.
+    let p = lay(text, &edged(text, 5..9, [0.0, 10.0]), fits);
+    assert_eq!(p.lines.len(), 2);
+    // A span broken over two lines: its start edge on the first, its end edge on the second.
+    let narrow = ParagraphStyle {
+        width: Some(x_of(&plain, 5) + 25.0),
+        wrap: true,
+        ..ParagraphStyle::default()
+    };
+    let p = lay(text, &edged(text, 0..9, [10.0, 20.0]), narrow);
+    assert_eq!(p.lines.len(), 2);
+    assert!((x_of(&p, 0) - 10.0).abs() < 1e-3);
+    assert!(x_of(&p, 5).abs() < 1e-3, "the second line starts with no gap");
+    let second = &p.lines[1];
+    let last = &p.glyphs[second.glyphs.end - 1];
+    assert!((second.width - (last.x + last.advance + 20.0)).abs() < 1e-3);
+}
+
+#[test]
+fn span_edges_swap_in_right_to_left_text() {
+    let text = "\u{645}\u{631}\u{62d}\u{628}\u{627}";
+    let plain = lay(text, &one(text, 20.0), ParagraphStyle::default());
+    assert!(plain.lines[0].rtl);
+    // Its start edge is right of it: the glyphs stay put and the line is wider.
+    let p = lay(
+        text,
+        &edged(text, 0..text.len(), [10.0, 0.0]),
+        ParagraphStyle::default(),
+    );
+    for (g, h) in p.glyphs.iter().zip(&plain.glyphs) {
+        assert!((g.x - h.x).abs() < 1e-3);
+    }
+    assert!((p.lines[0].width - (plain.lines[0].width + 10.0)).abs() < 1e-3);
+    // Its end edge is left of it: the glyphs move right.
+    let p = lay(
+        text,
+        &edged(text, 0..text.len(), [0.0, 10.0]),
+        ParagraphStyle::default(),
+    );
+    for (g, h) in p.glyphs.iter().zip(&plain.glyphs) {
+        assert!((g.x - (h.x + 10.0)).abs() < 1e-3);
+    }
 }

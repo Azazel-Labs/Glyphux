@@ -362,6 +362,7 @@ impl GlyphuxLabel3D {
                         letter_spacing: 0.0,
                         inline_box: None,
                         vertical_align: glyphux_wgpu::glyphux_gpu::paragraph::VerticalAlign::default(),
+                        edges: [0.0; 2],
                     }];
                     core.layout(s, &text, &spans, vec![fonts], vec![style.clone()], &paragraph);
                 }

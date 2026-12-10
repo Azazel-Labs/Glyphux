@@ -355,6 +355,7 @@ pub fn rich_content(
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),
+            edges: [0.0; 2],
         });
     }
     out
@@ -372,6 +373,7 @@ pub fn plain_content(text: &str, font: Obj<FontFace>, wght: Option<f32>, style: 
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),
+            edges: [0.0; 2],
         }],
         fonts: vec![(font, wght.map(f32::to_bits))],
         styles: vec![style.clone()],
