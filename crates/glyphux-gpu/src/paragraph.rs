@@ -117,7 +117,8 @@ pub struct ParagraphStyle {
     pub wrap: bool,
     /// Alignment within `width` (or the widest line without one).
     pub align: Align,
-    /// Distance between lines in multiples of their fonts' line height.
+    /// Distance between lines in multiples of their fonts' line height. As CSS's `line-height` does, it may make
+    /// a line shorter than its glyphs reach: they're centered on it and reach past its top and bottom.
     pub line_spacing: f32,
     /// Paragraph direction: `None` detects it from each paragraph's first strong character.
     pub base_rtl: Option<bool>,
@@ -283,12 +284,10 @@ impl LineFit {
             }
             VerticalAlign::Raise(r) => {
                 // Its line box, half the leading above and half below, raised.
-                let h = h.max(a + d);
                 let above = 0.5 * (h - a - d) + a;
                 self.reach(above + r, h - above - r);
             }
             VerticalAlign::Top | VerticalAlign::Bottom => {
-                let h = h.max(a + d);
                 let above = 0.5 * (h - a - d) + a;
                 aligned.push(Aligned {
                     glyphs,
@@ -513,7 +512,7 @@ fn simple_ascii(
         .map(|g| g.advance * size + spacing)
         .sum::<f32>();
     let top = 0.0f32;
-    let height = 0.0f32.max(h).max(ascent + descent);
+    let height = 0.0f32.max(h);
     let baseline = top + 0.5 * (height - ascent - descent) + ascent;
     for g in &mut out.glyphs {
         g.y += baseline;
@@ -586,7 +585,7 @@ pub fn ascii_line(
             // spacing goes after every glyph.
             let (a, d, h) = line_metrics(font, size, line_spacing);
             let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
-            let height = 0.0f32.max(h).max(ascent + descent);
+            let height = 0.0f32.max(h);
             let baseline = 0.0 + 0.5 * (height - ascent - descent) + ascent;
             let spacing = letter_spacing;
             let (mut advance, mut spaced) = (0.0f32, 0.0f32);
@@ -649,7 +648,7 @@ pub fn ascii_line_into<T>(
     // As `ascii_line` has it, which is as `simple_ascii`, `place` and `lay_out` have it.
     let (a, d, h) = line_metrics(font, size, line_spacing);
     let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
-    let height = 0.0f32.max(h).max(ascent + descent);
+    let height = 0.0f32.max(h);
     let baseline = 0.0 + 0.5 * (height - ascent - descent) + ascent;
     let spacing = letter_spacing;
     let start = out.len();
@@ -787,7 +786,7 @@ fn wrap_ascii(
     break_lines(t, &sc.advance, width, style.break_words, false, &mut sc.lines);
     let (a, d, h) = line_metrics(font, size, style.line_spacing);
     let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
-    let height = 0.0f32.max(h).max(ascent + descent);
+    let height = 0.0f32.max(h);
     let leading = 0.5 * (height - ascent - descent);
     let mut top = 0.0f32;
     for line in sc.lines.iter().cloned() {
@@ -1125,10 +1124,11 @@ fn layout_paragraph(
         let LineFit {
             ascent,
             descent,
-            height,
+            mut height,
             boxes,
         } = fit;
-        let mut height = height.max(ascent + descent);
+        // As CSS has it, a line may be shorter than its font's extents: the half-leading goes below zero, and
+        // glyphs reach past the line's top and bottom.
         let mut above = 0.5 * (height - ascent - descent) + ascent;
         if boxes.is_some() || !sc.aligned.is_empty() {
             let (box_above, box_below) = boxes.unwrap_or_default();
@@ -1303,7 +1303,6 @@ fn line_metrics(font: &ShapingFont, size: f32, spacing: f32) -> (f32, f32, f32) 
 
 fn metrics(font: &ShapingFont, size: f32, spacing: f32) -> (f32, f32) {
     let (a, d, h) = line_metrics(font, size, spacing);
-    let h = h.max(a + d);
     (0.5 * (h - a - d) + a, h)
 }
 

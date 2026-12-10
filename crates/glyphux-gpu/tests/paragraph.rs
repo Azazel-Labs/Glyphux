@@ -517,3 +517,41 @@ fn span_edges_swap_in_right_to_left_text() {
         assert!((g.x - (h.x + 10.0)).abs() < 1e-3);
     }
 }
+
+#[test]
+fn lines_may_be_shorter_than_their_glyphs_reach() {
+    // As CSS's `line-height` has it: a line is as tall as its spacing says, even below the font's extents, its
+    // glyphs centered on it. Both the ASCII shortcuts and the general path, one line and wrapped.
+    let m = font(0, "InterVariable-Latin.ttf").metrics();
+    let size = 20.0;
+    let reach = (m.ascender - m.descender) as f32 * size;
+    let spacing = 0.8;
+    let h = m.line_height as f32 * size * spacing;
+    assert!(h < reach);
+    let style = ParagraphStyle {
+        line_spacing: spacing,
+        ..ParagraphStyle::default()
+    };
+    for text in [
+        "Hello",
+        "Héllo",
+        "Hello world again and again",
+        "Héllo wörld again and again",
+    ] {
+        let wrapped = ParagraphStyle {
+            width: Some(90.0),
+            wrap: true,
+            ..style.clone()
+        };
+        for style in [&style, &wrapped] {
+            let p = lay(text, &one(text, size), style.clone());
+            for (i, l) in p.lines.iter().enumerate() {
+                assert!((l.height - h).abs() < 1e-3, "{text:?}: {} vs {h}", l.height);
+                assert!((l.top - i as f32 * h).abs() < 1e-3, "{text:?} line {i} at {}", l.top);
+                let above = l.baseline - l.top;
+                assert!((above - (0.5 * (h - reach) + m.ascender as f32 * size)).abs() < 1e-3);
+            }
+            assert!((p.height - p.lines.len() as f32 * h).abs() < 1e-3);
+        }
+    }
+}
