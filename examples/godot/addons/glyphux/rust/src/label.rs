@@ -379,6 +379,7 @@ impl GlyphuxLabel {
                     size,
                     style: 0,
                     letter_spacing: 0.0,
+                    inline_box: None,
                 }];
                 core.layout(s, &text, &spans, vec![fonts], vec![style.clone()], &paragraph);
             } else {

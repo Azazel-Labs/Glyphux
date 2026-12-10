@@ -2,7 +2,7 @@
 #![cfg(feature = "shaping")]
 use std::sync::Arc;
 
-use glyphux_gpu::paragraph::{BreakWords, ParagraphStyle, Paragraphs, Span, layout};
+use glyphux_gpu::paragraph::{BreakWords, INLINE_BOX, InlineBox, LaidGlyph, ParagraphStyle, Paragraphs, Span, layout};
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
 
@@ -25,7 +25,123 @@ fn one(text: &str, size: f32) -> Vec<Span> {
         size,
         style: 0,
         letter_spacing: 0.0,
+        inline_box: None,
     }]
+}
+
+/// `before`, a box `b` (as U+FFFC), then `after`, all at `size`: the text and its spans.
+fn with_box(before: &str, b: InlineBox, after: &str, size: f32) -> (String, Vec<Span>) {
+    let text = format!("{before}\u{fffc}{after}");
+    let at = before.len();
+    let end = at + '\u{fffc}'.len_utf8();
+    let span = |range, inline_box| Span {
+        range,
+        fonts: 0,
+        size,
+        style: 0,
+        letter_spacing: 0.0,
+        inline_box,
+    };
+    let spans = vec![span(0..at, None), span(at..end, Some(b)), span(end..text.len(), None)];
+    (text, spans)
+}
+
+#[test]
+fn an_inline_box_sits_in_its_line_as_wide_as_it_is() {
+    let b = InlineBox {
+        width: 40.0,
+        ascent: 10.0,
+        descent: 0.0,
+    };
+    let (text, spans) = with_box("ab", b, "cd", 20.0);
+    let p = lay(&text, &spans, ParagraphStyle::default());
+    assert_eq!(p.lines.len(), 1);
+    let boxes: Vec<_> = p.glyphs.iter().filter(|g| g.glyph == INLINE_BOX).collect();
+    assert_eq!(boxes.len(), 1, "one place for the box");
+    let at = boxes[0];
+    assert_eq!(at.advance, 40.0);
+    assert_eq!(at.cluster, 2);
+    assert_eq!(at.y, p.lines[0].baseline, "the box's place is on the baseline");
+    let c = p.glyphs.iter().find(|g| g.cluster == text.find('c').unwrap()).unwrap();
+    assert!(
+        (c.x - (at.x + 40.0)).abs() < 1e-3,
+        "text after the box starts at its right edge"
+    );
+    let plain = lay("abcd", &one("abcd", 20.0), ParagraphStyle::default());
+    assert!((p.lines[0].width - (plain.lines[0].width + 40.0)).abs() < 0.5);
+    // A short box leaves the line as tall as its text.
+    assert!((p.lines[0].height - plain.lines[0].height).abs() < 1e-3);
+}
+
+#[test]
+fn a_tall_inline_box_makes_its_line_tall() {
+    let b = InlineBox {
+        width: 20.0,
+        ascent: 80.0,
+        descent: 10.0,
+    };
+    let (text, spans) = with_box("ab", b, "cd", 20.0);
+    let p = lay(&text, &spans, ParagraphStyle::default());
+    let plain = lay("abcd", &one("abcd", 20.0), ParagraphStyle::default());
+    let l = &p.lines[0];
+    assert!(l.height >= 90.0 - 1e-3, "{} tall", l.height);
+    assert!(l.baseline - l.top >= 80.0 - 1e-3, "room above the baseline for the box");
+    assert!(l.baseline > plain.lines[0].baseline);
+}
+
+#[test]
+fn lines_break_around_inline_boxes() {
+    let b = InlineBox {
+        width: 60.0,
+        ascent: 30.0,
+        descent: 0.0,
+    };
+    let (text, spans) = with_box("abc ", b, " def", 20.0);
+    let style = ParagraphStyle {
+        width: Some(70.0),
+        ..ParagraphStyle::default()
+    };
+    let p = lay(&text, &spans, style);
+    assert_eq!(
+        p.lines.len(),
+        3,
+        "{:?}",
+        p.lines.iter().map(|l| &text[l.range.clone()]).collect::<Vec<_>>()
+    );
+    let middle = &p.lines[1];
+    assert_eq!(text[middle.range.clone()].trim_end(), "\u{fffc}");
+    assert!((middle.width - 60.0).abs() < 1e-3, "{} wide", middle.width);
+    assert!(middle.height >= p.lines[0].height);
+    let at = p.glyphs.iter().find(|g| g.glyph == INLINE_BOX).unwrap();
+    assert_eq!(at.y, middle.baseline);
+}
+
+#[test]
+fn an_inline_box_takes_its_place_in_right_to_left_text() {
+    let b = InlineBox {
+        width: 30.0,
+        ascent: 10.0,
+        descent: 0.0,
+    };
+    let (text, spans) = with_box("تكبير ", b, " تكبير", 20.0);
+    let p = lay(&text, &spans, ParagraphStyle::default());
+    assert!(p.lines[0].rtl);
+    let at = p.glyphs.iter().find(|g| g.glyph == INLINE_BOX).unwrap();
+    assert_eq!(at.advance, 30.0);
+    let end = at.cluster + '\u{fffc}'.len_utf8();
+    let (before, after): (Vec<&LaidGlyph>, Vec<&LaidGlyph>) = p
+        .glyphs
+        .iter()
+        .filter(|g| g.glyph != INLINE_BOX && g.font == 1)
+        .partition(|g| g.cluster < at.cluster);
+    assert!(
+        before.iter().all(|g| g.x >= at.x + 30.0 - 1e-3),
+        "text before the box is to its right"
+    );
+    assert!(
+        after.iter().all(|g| g.cluster >= end && g.x <= at.x + 1e-3),
+        "text after the box is to its left"
+    );
 }
 
 #[test]
@@ -114,6 +230,7 @@ fn mixed_sizes_share_a_line() {
             size: 10.0,
             style: 1,
             letter_spacing: 0.0,
+            inline_box: None,
         },
         Span {
             range: 6..9,
@@ -121,6 +238,7 @@ fn mixed_sizes_share_a_line() {
             size: 40.0,
             style: 2,
             letter_spacing: 0.0,
+            inline_box: None,
         },
     ];
     let p = lay(text, &spans, ParagraphStyle::default());

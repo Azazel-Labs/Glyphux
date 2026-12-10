@@ -24,8 +24,21 @@ use unicode_linebreak::{BreakOpportunity, linebreaks};
 use crate::shaping::{ShapedGlyph, Shaper, ShapingFont};
 use crate::text::Align;
 
+/// A box that sits in a line as a glyph does (CSS's `inline-block`, an image in text): as wide as `width`, reaching
+/// `ascent` above the baseline and `descent` below it. Lines break around it and grow to hold it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InlineBox {
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+}
+
+/// The glyph id of an [`InlineBox`]'s place in [`Paragraphs::glyphs`]: nothing to draw, the box's left edge at its
+/// `x`, the baseline at its `y`, its width its `advance`, and its span's start its `cluster`.
+pub const INLINE_BOX: u32 = u32::MAX;
+
 /// A styled range of the text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Span {
     /// Byte range in the text. Spans should cover the text; uncovered bytes use the first.
     pub range: Range<usize>,
@@ -37,6 +50,9 @@ pub struct Span {
     pub style: u32,
     /// Pixels added after each cluster (CSS `letter-spacing`), in its glyphs' advance; may be negative.
     pub letter_spacing: f32,
+    /// A box in place of the span's text, which isn't shaped: usually one U+FFFC (object replacement character),
+    /// which lines break before and after. It's laid out as one glyph, [`INLINE_BOX`].
+    pub inline_box: Option<InlineBox>,
 }
 
 /// The spacing after glyph `i` of a piece's `glyphs`: `spacing` when it ends its cluster, else none.
@@ -297,6 +313,7 @@ fn simple_ascii(
     } = *input;
     let [span] = spans else { return None };
     if !shortcuts
+        || span.inline_box.is_some()
         || text.is_empty()
         || style.base_rtl == Some(true)
         || span.range.start > 0
@@ -716,6 +733,16 @@ fn layout_paragraph(
                 .unwrap_or(para.end)
                 .min(para.end)
         };
+        // A box is one item, however its text would shape.
+        if spans[s].inline_box.is_some() && spans[s].range.contains(&i) {
+            sc.items.push(Item {
+                range: i..end,
+                span: s,
+                font: 0,
+            });
+            i = end;
+            continue;
+        }
         let list = fonts[spans[s].fonts.min(fonts.len() - 1)];
         crate::shaping::split_runs_into(list.len(), &text[i..end], |f, c| can_draw(list[f], c), &mut sc.runs);
         for (f, r) in &sc.runs {
@@ -754,9 +781,15 @@ fn layout_paragraph(
     sc.measured.clear();
     sc.segments.clear();
     for (k, item) in sc.items.iter().enumerate() {
+        let local = item.range.start - para.start..item.range.end - para.start;
+        if let Some(b) = spans[item.span].inline_box {
+            sc.advance[local.start] += b.width;
+            let at = sc.measured.len();
+            sc.segments.push((at..at, k));
+            continue;
+        }
         let font = fonts[spans[item.span].fonts.min(fonts.len() - 1)][item.font];
         let (size, spacing) = (spans[item.span].size, spans[item.span].letter_spacing);
-        let local = item.range.start - para.start..item.range.end - para.start;
         shaper.script_runs_into(t, local, &mut sc.scripts);
         for (piece, script) in sc.scripts.iter().cloned() {
             let first = sc.measured.len();
@@ -786,6 +819,8 @@ fn layout_paragraph(
         let first = out.glyphs.len();
         let mut pen = 0.0f32;
         let (mut ascent, mut descent, mut height) = (0.0f32, 0.0f32, 0.0f32);
+        // How far its boxes reach above and below the baseline, if it has any.
+        let mut boxes: Option<(f32, f32)> = None;
         // Left-to-right text is one run per line.
         let (levels, runs) = match (&bidi, &bpara) {
             (Some(b), Some(p)) => b.visual_runs(p, line.clone()),
@@ -797,6 +832,10 @@ fn layout_paragraph(
             for (glyphs, k) in sc.segments.iter().cloned() {
                 let item = &sc.items[k];
                 let span = &spans[item.span];
+                if let Some(b) = span.inline_box {
+                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut boxes);
+                    continue;
+                }
                 if k != last {
                     last = k;
                     let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
@@ -829,6 +868,10 @@ fn layout_paragraph(
             for (piece, k) in sc.pieces.iter().cloned() {
                 let item = &sc.items[k];
                 let span = &spans[item.span];
+                if let Some(b) = span.inline_box {
+                    pen = place_box(out, &b, item, span, fonts.len(), pen, &mut boxes);
+                    continue;
+                }
                 let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
                 let (a, d, h) = line_metrics(font, span.size, style.line_spacing);
                 ascent = ascent.max(a);
@@ -858,9 +901,19 @@ fn layout_paragraph(
         } else {
             (0.0, pen - hang)
         };
-        let height = height.max(ascent + descent);
-        let leading = 0.5 * (height - ascent - descent);
-        let baseline = top + leading + ascent;
+        let mut height = height.max(ascent + descent);
+        let mut above = 0.5 * (height - ascent - descent) + ascent;
+        if let Some((box_above, box_below)) = boxes {
+            // The paragraph's first span sets the line's least height, as CSS's strut does, then its text and
+            // boxes all sit on the baseline: the line reaches as far above and below it as any of them.
+            let span = &spans[span_at(spans, para.start)];
+            let (strut_above, strut_height) =
+                metrics(fonts[span.fonts.min(fonts.len() - 1)][0], span.size, style.line_spacing);
+            let below = (height - above).max(strut_height - strut_above).max(box_below);
+            above = above.max(strut_above).max(box_above);
+            height = above + below;
+        }
+        let baseline = top + above;
         let n = out.glyphs.len();
         for g in &mut out.glyphs[first..n] {
             g.y += baseline;
@@ -914,6 +967,34 @@ fn place(
     pen + advance * span.size + spaced
 }
 
+/// Appends `b`'s glyph (see [`INLINE_BOX`]) to `out` at `pen` and returns the pen after it, keeping in `reach` how
+/// far the line's boxes reach above and below the baseline.
+fn place_box(
+    out: &mut Paragraphs,
+    b: &InlineBox,
+    item: &Item,
+    span: &Span,
+    font_lists: usize,
+    pen: f32,
+    reach: &mut Option<(f32, f32)>,
+) -> f32 {
+    out.glyphs.push(LaidGlyph {
+        fonts: span.fonts.min(font_lists - 1),
+        font: item.font,
+        glyph: INLINE_BOX,
+        x: pen,
+        y: 0.0,
+        advance: b.width,
+        size: span.size,
+        style: span.style,
+        cluster: item.range.start,
+    });
+    let (above, below) = reach.get_or_insert((0.0, 0.0));
+    *above = above.max(b.ascent);
+    *below = below.max(b.descent);
+    pen + b.width
+}
+
 /// Ascent, descent (positive, below the baseline) and line box height of a font at `size`.
 fn line_metrics(font: &ShapingFont, size: f32, spacing: f32) -> (f32, f32, f32) {
     let m = font.metrics();
@@ -958,6 +1039,7 @@ mod tests {
             size: 13.0,
             style: 0,
             letter_spacing: 0.0,
+            inline_box: None,
         };
         let mut simple = |text: &str, spans: &[Span], style: &ParagraphStyle| {
             let input = Input {
@@ -1001,6 +1083,7 @@ mod tests {
                     size,
                     style: 3,
                     letter_spacing,
+                    inline_box: None,
                 }];
                 let style = ParagraphStyle {
                     line_spacing,
@@ -1122,6 +1205,7 @@ mod tests {
                 size: 15.0,
                 style: 0,
                 letter_spacing,
+                inline_box: None,
             }];
             for w in (2..240).step_by(3) {
                 let style = ParagraphStyle {
@@ -1179,6 +1263,7 @@ mod tests {
                     size: 16.0,
                     style: 0,
                     letter_spacing,
+                    inline_box: None,
                 }];
                 layout(
                     shaper,
@@ -1288,6 +1373,7 @@ mod tests {
                 size,
                 style,
                 letter_spacing,
+                inline_box: None,
             };
             let spans_sets = [
                 vec![span(0..text.len(), 0, 16.0, 0, 0.0)],

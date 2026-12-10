@@ -313,6 +313,7 @@ pub fn rich_content(
             size: a.size.unwrap_or(size).max(0.01),
             style: (out.styles.len() - 1) as u32,
             letter_spacing: 0.0,
+            inline_box: None,
         });
     }
     out
