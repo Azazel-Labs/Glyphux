@@ -1,0 +1,309 @@
+//! Per-span whitespace and allocation-free merging of Unicode and preserved-space breaks.
+
+use super::{BreakWords, Span, span_at};
+use std::ops::Range;
+use unicode_linebreak::{BreakOpportunity, linebreaks};
+
+/// Treatment of spaces already preserved by the caller. This does not collapse text,
+/// expand tabs, or disable wrapping; use `ParagraphStyle::wrap` for the latter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SpaceHandling {
+    /// Trailing Unicode whitespace hangs outside the line width (the original behavior).
+    #[default]
+    Hang,
+    /// Keep trailing whitespace in the line width, with normal Unicode break opportunities.
+    Preserve,
+    /// Keep whitespace widths and add a break after each space, tab and other Unicode Zs
+    /// separator except U+00A0. Matches CSS `break-spaces` for already processed text.
+    BreakSpaces,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SpacePolicy<'a> {
+    spans: &'a [Span],
+    offset: usize,
+}
+
+impl<'a> SpacePolicy<'a> {
+    pub(super) fn new(spans: &'a [Span], offset: usize) -> Self {
+        Self { spans, offset }
+    }
+    pub(super) fn shifted(self, by: usize) -> Self {
+        Self {
+            offset: self.offset + by,
+            ..self
+        }
+    }
+    pub(super) fn at(self, byte: usize) -> SpaceHandling {
+        self.spans[span_at(self.spans, self.offset + byte)].spaces
+    }
+    pub(super) fn trailing_start(self, text: &str, range: Range<usize>) -> usize {
+        let mut end = range.end;
+        for (i, c) in text[range.clone()].char_indices().rev() {
+            let i = range.start + i;
+            if !c.is_whitespace() || self.at(i) != SpaceHandling::Hang {
+                break;
+            }
+            end = i;
+        }
+        end
+    }
+    pub(super) fn hanging(self, text: &str, advance: &[f32], range: Range<usize>) -> f32 {
+        advance[self.trailing_start(text, range.clone())..range.end]
+            .iter()
+            .sum()
+    }
+    fn breaks<'b>(self, text: &'b str) -> impl Iterator<Item = (usize, BreakOpportunity)> + 'b
+    where
+        'a: 'b,
+    {
+        let mut unicode = linebreaks(text).peekable();
+        let extra = self.spans.iter().any(|s| s.spaces == SpaceHandling::BreakSpaces);
+        let mut spaces = extra
+            .then(|| text.char_indices())
+            .into_iter()
+            .flatten()
+            .filter_map(move |(i, c)| {
+                (separator(c) && self.at(i) == SpaceHandling::BreakSpaces).then_some(i + c.len_utf8())
+            })
+            .peekable();
+        std::iter::from_fn(move || match (unicode.peek().copied(), spaces.peek().copied()) {
+            (Some((u, kind)), Some(s)) if u <= s => {
+                unicode.next();
+                if u == s {
+                    spaces.next();
+                }
+                Some((u, kind))
+            }
+            (_, Some(s)) => {
+                spaces.next();
+                Some((s, BreakOpportunity::Allowed))
+            }
+            (Some(_), None) => unicode.next(),
+            (None, None) => None,
+        })
+    }
+}
+
+// CSS Text 3: document spaces/tabs and other Zs separators, excluding no-break space.
+fn separator(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
+}
+
+/// Breaks paragraph `t` into lines greedily at `width`, from each byte's advance (pixels), into `lines`:
+/// at its break opportunities, and between clusters as `words` lets. `unbroken` says it fits on one line
+/// with no mandatory break, so its opportunities aren't looked for.
+pub(super) fn break_lines(
+    t: &str,
+    advance: &[f32],
+    width: f32,
+    words: BreakWords,
+    unbroken: bool,
+    spaces: SpacePolicy<'_>,
+    lines: &mut Vec<Range<usize>>,
+) {
+    lines.clear();
+    let mut line_start = 0;
+    let mut line_width = 0.0f32;
+    let mut prev = 0;
+    let seg_width = |r: Range<usize>| -> f32 { advance[r].iter().sum() };
+    let breaks = (!unbroken).then(|| spaces.breaks(t)).into_iter().flatten();
+    for (bo, kind) in breaks {
+        let seg = prev..bo;
+        let w = seg_width(seg.clone());
+        let visible = w - spaces.hanging(t, advance, seg.clone());
+        if words == BreakWords::Anywhere && line_width + visible > width {
+            // Fill the line, breaking between clusters where it runs out; spaces at its end hang.
+            let mut x = line_width;
+            for (o, c) in t[seg.clone()].char_indices() {
+                let o = seg.start + o;
+                if x + advance[o] > width
+                    && x > 0.0
+                    && advance[o] > 0.0
+                    && (!c.is_whitespace() || spaces.at(o) == SpaceHandling::BreakSpaces)
+                {
+                    lines.push(line_start..o);
+                    line_start = o;
+                    x = 0.0;
+                }
+                x += advance[o];
+            }
+            line_width = x;
+            prev = bo;
+            if kind == BreakOpportunity::Mandatory && bo < t.len() {
+                lines.push(line_start..bo);
+                line_start = bo;
+                line_width = 0.0;
+            }
+            continue;
+        }
+        if line_width + visible > width && line_width > 0.0 {
+            lines.push(line_start..prev);
+            line_start = prev;
+            line_width = 0.0;
+        }
+        if visible > width && line_width == 0.0 && words != BreakWords::Never {
+            // A word wider than the line: break between its clusters.
+            let mut x = 0.0;
+            let mut cut = seg.start;
+            for (o, _) in t[seg.clone()].char_indices() {
+                let o = seg.start + o;
+                if x + advance[o] > width && o > cut {
+                    lines.push(line_start..o);
+                    line_start = o;
+                    cut = o;
+                    x = 0.0;
+                }
+                x += advance[o];
+            }
+            line_width = x;
+        } else {
+            line_width += w;
+        }
+        prev = bo;
+        if kind == BreakOpportunity::Mandatory && bo < t.len() {
+            lines.push(line_start..bo);
+            line_start = bo;
+            line_width = 0.0;
+        }
+    }
+    if line_start < t.len() || lines.is_empty() {
+        lines.push(line_start..t.len());
+    }
+}
+
+/// Width up to the first allowed break, used to find room beside exclusion bands.
+pub(super) fn first_word(t: &str, advance: &[f32], start: usize, words: BreakWords, spaces: SpacePolicy<'_>) -> f32 {
+    let rest = &t[start..];
+    let end = if words == BreakWords::Anywhere {
+        rest.char_indices().nth(1).map_or(rest.len(), |(i, _)| i)
+    } else {
+        spaces
+            .shifted(start)
+            .breaks(rest)
+            .next()
+            .map_or(rest.len(), |(bo, _)| bo)
+    };
+    advance[start..start + end].iter().sum::<f32>() - spaces.hanging(t, advance, start..start + end)
+}
+
+#[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
+mod tests {
+    use super::*;
+
+    fn spans(text: &str, spaces: SpaceHandling) -> [Span; 1] {
+        [Span {
+            range: 0..text.len(),
+            spaces,
+            ..Span::default()
+        }]
+    }
+    fn advances(text: &str) -> Vec<f32> {
+        let mut a = vec![0.0; text.len() + 1];
+        for (i, _) in text.char_indices() {
+            a[i] = 1.0;
+        }
+        a
+    }
+    fn lines(text: &str, width: f32, words: BreakWords, spaces: SpaceHandling) -> Vec<Range<usize>> {
+        let spans = spans(text, spaces);
+        let mut lines = Vec::new();
+        break_lines(
+            text,
+            &advances(text),
+            width,
+            words,
+            false,
+            SpacePolicy::new(&spans, 0),
+            &mut lines,
+        );
+        lines
+    }
+
+    #[test]
+    fn preserved_spaces_wrap_individually_and_do_not_hang() {
+        assert_eq!(
+            lines("a   b", 2.0, BreakWords::Never, SpaceHandling::BreakSpaces),
+            [0..2, 2..4, 4..5]
+        );
+        assert_eq!(
+            lines("    ", 2.0, BreakWords::Never, SpaceHandling::BreakSpaces),
+            [0..2, 2..4]
+        );
+        assert_eq!(lines("a   ", 2.0, BreakWords::Never, SpaceHandling::Hang), [0..4]);
+        assert_eq!(lines("a   ", 2.0, BreakWords::Never, SpaceHandling::Preserve), [0..4]);
+    }
+
+    #[test]
+    fn only_anywhere_breaks_before_the_first_preserved_space() {
+        assert_eq!(
+            lines("a  b", 1.0, BreakWords::Never, SpaceHandling::BreakSpaces),
+            [0..2, 2..3, 3..4]
+        );
+        assert_eq!(
+            lines("a  b", 1.0, BreakWords::Anywhere, SpaceHandling::BreakSpaces),
+            [0..1, 1..2, 2..3, 3..4]
+        );
+    }
+
+    #[test]
+    fn separator_breaks_keep_utf8_offsets_and_exclude_nbsp() {
+        let text = "a\u{202f}\u{2007}\u{00a0}b";
+        let spans = spans(text, SpaceHandling::BreakSpaces);
+        let breaks: Vec<_> = SpacePolicy::new(&spans, 0).breaks(text).map(|(i, _)| i).collect();
+        assert_eq!(breaks, [4, 7, text.len()]);
+        assert_eq!(
+            lines("a\t\t", 2.0, BreakWords::Never, SpaceHandling::BreakSpaces),
+            [0..2, 2..3]
+        );
+    }
+
+    #[test]
+    fn mixed_spans_and_shifted_float_lines_keep_their_own_policy() {
+        let text = "a     ";
+        let spans = [
+            Span {
+                range: 0..4,
+                spaces: SpaceHandling::BreakSpaces,
+                ..Span::default()
+            },
+            Span {
+                range: 4..6,
+                spaces: SpaceHandling::Hang,
+                ..Span::default()
+            },
+        ];
+        let policy = SpacePolicy::new(&spans, 0);
+        assert_eq!(policy.hanging(text, &advances(text), 0..text.len()), 2.0);
+        assert_eq!(policy.shifted(2).hanging(&text[2..], &advances(&text[2..]), 0..4), 2.0);
+        assert_eq!(first_word(text, &advances(text), 2, BreakWords::Never, policy), 1.0);
+        let mut ranges = Vec::new();
+        break_lines(
+            &text[2..],
+            &advances(&text[2..]),
+            1.0,
+            BreakWords::Never,
+            false,
+            policy.shifted(2),
+            &mut ranges,
+        );
+        assert_eq!(ranges, [0..1, 1..4]);
+    }
+
+    #[test]
+    fn mandatory_breaks_and_empty_text_are_retained() {
+        assert_eq!(
+            lines("a\u{2028}b", 10.0, BreakWords::Never, SpaceHandling::BreakSpaces),
+            [0..4, 4..5]
+        );
+        assert_eq!(lines("", 0.0, BreakWords::Never, SpaceHandling::BreakSpaces), [0..0]);
+        assert_eq!(
+            lines("  ", 0.0, BreakWords::Never, SpaceHandling::BreakSpaces),
+            [0..1, 1..2]
+        );
+    }
+}

@@ -112,6 +112,16 @@ recycled. `take_upgrades()` lists the glyphs a detail probe raised, to request a
 
 ## Paragraphs
 
+Each `Span` chooses `spaces`: `Hang` (the default) excludes trailing whitespace from the
+line width; `Preserve` counts it; `BreakSpaces` also permits wrapping after each space,
+tab and Unicode space separator other than U+00A0. These controls work with mixed spans,
+right-to-left text, alignment and exclusion bands. They operate on text the caller has
+already processed. They do not collapse input, implement tab stops or conditionally hang
+spaces at forced breaks. Disable `ParagraphStyle::wrap` for unwrapped preserved text.
+The standalone `ascii_line` helpers retain their original hanging behavior; use paragraph
+layout for other space policies.
+
+
 [`paragraph::layout`](src/paragraph.rs) lays out text in styled spans, each with its font
 list (font fallback) and size: hard breaks, the bidi algorithm per paragraph, lines broken
 at a width at UAX #14 opportunities (clusters for words wider than a line), each line

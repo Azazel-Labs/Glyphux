@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use glyphux_wgpu::glyphux_gpu::paragraph::{ParagraphStyle, Span};
+use glyphux_wgpu::glyphux_gpu::paragraph::{ParagraphStyle, SpaceHandling, Span};
 use godot::classes::notify::Node3DNotification;
 use godot::classes::{Font, GeometryInstance3D, IGeometryInstance3D, Node3D};
 use godot::prelude::*;
@@ -363,6 +363,7 @@ impl GlyphuxLabel3D {
                         inline_box: None,
                         vertical_align: glyphux_wgpu::glyphux_gpu::paragraph::VerticalAlign::default(),
                         edges: [0.0; 2],
+                        spaces: SpaceHandling::Hang,
                     }];
                     core.layout(s, &text, &spans, vec![fonts], vec![style.clone()], &paragraph);
                 }

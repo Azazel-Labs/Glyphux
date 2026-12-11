@@ -30,6 +30,7 @@ fn one(text: &str, size: f32) -> Vec<Span> {
         inline_box: None,
         vertical_align: VerticalAlign::default(),
         edges: [0.0; 2],
+        spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
     }]
 }
 
@@ -47,6 +48,7 @@ fn with_box(before: &str, b: InlineBox, after: &str, size: f32) -> (String, Vec<
         inline_box,
         vertical_align: VerticalAlign::default(),
         edges: [0.0; 2],
+        spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
     };
     let spans = vec![span(0..at, None), span(at..end, Some(b)), span(end..text.len(), None)];
     (text, spans)
@@ -335,6 +337,7 @@ fn mixed_sizes_share_a_line() {
             inline_box: None,
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
+            spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
         },
         Span {
             range: 6..9,
@@ -345,6 +348,7 @@ fn mixed_sizes_share_a_line() {
             inline_box: None,
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
+            spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
         },
     ];
     let p = lay(text, &spans, ParagraphStyle::default());
@@ -554,4 +558,126 @@ fn lines_may_be_shorter_than_their_glyphs_reach() {
             assert!((p.height - p.lines.len() as f32 * h).abs() < 1e-3);
         }
     }
+}
+
+#[test]
+fn preserved_spaces_contribute_to_width_and_alignment_in_both_directions() {
+    use glyphux_gpu::paragraph::SpaceHandling;
+    for text in ["abc   ", "ابج   ", "   "] {
+        for rtl in [false, true] {
+            for handling in [SpaceHandling::Preserve, SpaceHandling::BreakSpaces] {
+                let mut spans = one(text, 20.0);
+                spans[0].spaces = handling;
+                let p = lay(
+                    text,
+                    &spans,
+                    ParagraphStyle {
+                        width: Some(300.0),
+                        wrap: false,
+                        base_rtl: Some(rtl),
+                        align: Align::End,
+                        ..ParagraphStyle::default()
+                    },
+                );
+                assert_eq!(p.lines.len(), 1);
+                let line = &p.lines[0];
+                let advance: f32 = p.glyphs.iter().map(|g| g.advance).sum();
+                assert!((line.width - advance).abs() < 0.001, "{text:?} {rtl} {handling:?}");
+                assert!((line.x - if rtl { 0.0 } else { 300.0 - advance }).abs() < 0.001);
+                assert!(p.glyphs.iter().all(|g| text.is_char_boundary(g.cluster)));
+            }
+        }
+    }
+}
+
+#[test]
+fn break_spaces_wraps_real_glyphs_without_losing_clusters() {
+    use glyphux_gpu::paragraph::SpaceHandling;
+    let text = "a       b";
+    let mut spans = one(text, 20.0);
+    spans[0].spaces = SpaceHandling::BreakSpaces;
+    let full = lay(text, &spans, ParagraphStyle::default());
+    let width: f32 = full.glyphs[..3].iter().map(|g| g.advance).sum::<f32>() + 0.01;
+    for rtl in [false, true] {
+        let p = lay(
+            text,
+            &spans,
+            ParagraphStyle {
+                width: Some(width),
+                break_words: BreakWords::Never,
+                base_rtl: Some(rtl),
+                ..ParagraphStyle::default()
+            },
+        );
+        assert_eq!(p.lines[0].range, 0..3);
+        assert!(p.lines.len() >= 3);
+        assert!(p.lines.iter().all(|line| line.width <= width + 0.001));
+        let mut clusters: Vec<_> = p.glyphs.iter().map(|g| g.cluster).collect();
+        clusters.sort_unstable();
+        assert_eq!(clusters, (0..text.len()).collect::<Vec<_>>());
+        for line in &p.lines {
+            let advance: f32 = p.glyphs[line.glyphs.clone()].iter().map(|g| g.advance).sum();
+            assert!((advance - line.width).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn mixed_preserved_and_hanging_spans_keep_inline_edges() {
+    use glyphux_gpu::paragraph::SpaceHandling;
+    let text = "a    ";
+    let mut spans = one(text, 20.0);
+    spans[0].range = 0..3;
+    spans[0].spaces = SpaceHandling::Preserve;
+    spans[0].edges = [3.0, 5.0];
+    let mut tail = spans[0].clone();
+    tail.range = 3..5;
+    tail.spaces = SpaceHandling::Hang;
+    tail.edges = [0.0; 2];
+    spans.push(tail);
+    let p = lay(text, &spans, ParagraphStyle::default());
+    let kept: f32 = p.glyphs.iter().filter(|g| g.cluster < 3).map(|g| g.advance).sum();
+    assert!((p.lines[0].width - kept - 8.0).abs() < 0.001);
+}
+
+#[test]
+fn preserved_spaces_rebreak_at_the_room_beside_bands() {
+    use glyphux_gpu::paragraph::{Band, SpaceHandling, layout_around_into};
+    let font = font(0, "InterVariable-Latin.ttf");
+    let text = "                ";
+    let mut spans = one(text, 20.0);
+    spans[0].spaces = SpaceHandling::BreakSpaces;
+    let full = lay(text, &spans, ParagraphStyle::default());
+    let space = full.glyphs[0].advance;
+    let style = ParagraphStyle {
+        width: Some(space * 4.0 + 0.01),
+        break_words: BreakWords::Never,
+        ..ParagraphStyle::default()
+    };
+    let band = Band {
+        top: 0.0,
+        bottom: full.lines[0].height * 2.0,
+        left: space * 2.0,
+        right: 0.0,
+    };
+    let mut p = Paragraphs::default();
+    layout_around_into(
+        &mut Shaper::new(),
+        text,
+        &spans,
+        &[&[&font]],
+        &style,
+        &[band],
+        ShapingFont::has_glyph,
+        &mut p,
+    );
+    assert_eq!(p.lines[0].range, 0..2);
+    assert_eq!(p.lines[1].range, 2..4);
+    assert_eq!(p.lines[2].range, 4..8);
+    assert_eq!(p.lines[0].top, 0.0);
+    assert!(
+        p.lines
+            .iter()
+            .all(|l| l.width + l.inset[0] <= style.width.unwrap() + 0.001)
+    );
 }

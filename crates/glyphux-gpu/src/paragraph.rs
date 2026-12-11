@@ -7,7 +7,7 @@
 //!   fallback, [`crate::shaping::split_runs_with`]), and is shaped in script runs.
 //! * Lines break at the opportunities of UAX #14 (`unicode-linebreak`) where they would grow
 //!   past the width; a word wider than the line breaks between its clusters. Trailing spaces
-//!   hang past the line's end.
+//!   hang past the line's end by default; [`Span::spaces`] can preserve their width and add breaks between them.
 //! * Each line is shaped again on its own (shaping never joins across a break) and put in
 //!   visual order (bidi rules L1 and L2), then aligned. A paragraph that stays on one line
 //!   keeps the glyphs it was measured with, and text without right-to-left characters skips
@@ -19,7 +19,9 @@
 use std::ops::Range;
 
 use unicode_bidi::{BidiClass, BidiInfo};
-use unicode_linebreak::{BreakOpportunity, linebreaks};
+mod breaking;
+pub use breaking::SpaceHandling;
+use breaking::{SpacePolicy, break_lines, first_word};
 
 use crate::shaping::{ShapedGlyph, Shaper, ShapingFont};
 use crate::text::Align;
@@ -80,6 +82,8 @@ pub struct Span {
     /// logical order: a gap on the line it starts on and the line it ends on, swapped in right-to-left text.
     /// Lines break as if they were glyphs.
     pub edges: [f32; 2],
+    /// How preserved spaces contribute to line width and wrapping. No input is collapsed.
+    pub spaces: SpaceHandling,
 }
 
 /// The spacing after glyph `i` of a piece's `glyphs`: `spacing` when it ends its cluster, else none.
@@ -507,7 +511,8 @@ fn simple_ascii(
     let pen = place(out, &sc.measured, &item, span, fonts.len(), 0.0, 0);
     let (a, d, h) = line_metrics(font, size, style.line_spacing);
     let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
-    let hang = sc.measured[text.trim_end_matches(char::is_whitespace).len()..]
+    let tail = SpacePolicy::new(spans, 0).trailing_start(text, 0..text.len());
+    let hang = sc.measured[tail..]
         .iter()
         .map(|g| g.advance * size + spacing)
         .sum::<f32>();
@@ -683,81 +688,6 @@ pub fn ascii_line_into<T>(
     })
 }
 
-/// Breaks paragraph `t` into lines greedily at `width`, from each byte's advance (pixels), into `lines`:
-/// at its break opportunities, and between clusters as `words` lets. `unbroken` says it fits on one line
-/// with no mandatory break, so its opportunities aren't looked for.
-fn break_lines(t: &str, advance: &[f32], width: f32, words: BreakWords, unbroken: bool, lines: &mut Vec<Range<usize>>) {
-    lines.clear();
-    let mut line_start = 0;
-    let mut line_width = 0.0f32;
-    let mut prev = 0;
-    let seg_width = |r: Range<usize>| -> f32 { advance[r].iter().sum() };
-    let trailing_space = |r: Range<usize>| -> f32 {
-        let s = &t[r.clone()];
-        let trimmed = s.trim_end_matches(char::is_whitespace);
-        seg_width(r.start + trimmed.len()..r.end)
-    };
-    let breaks = (!unbroken).then(|| linebreaks(t)).into_iter().flatten();
-    for (bo, kind) in breaks {
-        let seg = prev..bo;
-        let w = seg_width(seg.clone());
-        let visible = w - trailing_space(seg.clone());
-        if words == BreakWords::Anywhere && line_width + visible > width {
-            // Fill the line, breaking between clusters where it runs out; spaces at its end hang.
-            let mut x = line_width;
-            for (o, c) in t[seg.clone()].char_indices() {
-                let o = seg.start + o;
-                if x + advance[o] > width && x > 0.0 && advance[o] > 0.0 && !c.is_whitespace() {
-                    lines.push(line_start..o);
-                    line_start = o;
-                    x = 0.0;
-                }
-                x += advance[o];
-            }
-            line_width = x;
-            prev = bo;
-            if kind == BreakOpportunity::Mandatory && bo < t.len() {
-                lines.push(line_start..bo);
-                line_start = bo;
-                line_width = 0.0;
-            }
-            continue;
-        }
-        if line_width + visible > width && line_width > 0.0 {
-            lines.push(line_start..prev);
-            line_start = prev;
-            line_width = 0.0;
-        }
-        if visible > width && line_width == 0.0 && words != BreakWords::Never {
-            // A word wider than the line: break between its clusters.
-            let mut x = 0.0;
-            let mut cut = seg.start;
-            for (o, _) in t[seg.clone()].char_indices() {
-                let o = seg.start + o;
-                if x + advance[o] > width && o > cut {
-                    lines.push(line_start..o);
-                    line_start = o;
-                    cut = o;
-                    x = 0.0;
-                }
-                x += advance[o];
-            }
-            line_width = x;
-        } else {
-            line_width += w;
-        }
-        prev = bo;
-        if kind == BreakOpportunity::Mandatory && bo < t.len() {
-            lines.push(line_start..bo);
-            line_start = bo;
-            line_width = 0.0;
-        }
-    }
-    if line_start < t.len() || lines.is_empty() {
-        lines.push(line_start..t.len());
-    }
-}
-
 /// [`simple_ascii`] for text wider than its line: its lines broken and shaped as [`layout_paragraph`]
 /// breaks and shapes them, from the advances [`simple_ascii`] measured, without its items, runs and bidi
 /// analysis. Returns `None`, with `out` empty, when a line shapes any other way.
@@ -783,7 +713,8 @@ fn wrap_ascii(
     sc.advance
         .extend(sc.measured.iter().map(|g| g.advance * size + span.letter_spacing));
     sc.advance.push(0.0);
-    break_lines(t, &sc.advance, width, style.break_words, false, &mut sc.lines);
+    let spaces = SpacePolicy::new(spans, 0);
+    break_lines(t, &sc.advance, width, style.break_words, false, spaces, &mut sc.lines);
     let (a, d, h) = line_metrics(font, size, style.line_spacing);
     let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
     let height = 0.0f32.max(h);
@@ -810,8 +741,7 @@ fn wrap_ascii(
                 pen = place(out, &sc.glyphs, item, span, fonts.len(), pen, 0);
             }
         }
-        let trimmed = t[line.clone()].trim_end_matches(char::is_whitespace);
-        let hang = sc.advance[line.start + trimmed.len()..line.end].iter().sum::<f32>();
+        let hang = spaces.hanging(t, &sc.advance, line.clone());
         let baseline = top + leading + ascent;
         let n = out.glyphs.len();
         for g in &mut out.glyphs[first..n] {
@@ -979,7 +909,16 @@ fn layout_paragraph(
     let unbroken = shortcuts
         && !t.contains(MANDATORY)
         && (width == f32::INFINITY || sc.advance.iter().filter(|&&a| a > 0.0).sum::<f32>() <= width);
-    break_lines(t, &sc.advance, width, style.break_words, unbroken, &mut sc.lines);
+    let spaces = SpacePolicy::new(spans, para.start);
+    break_lines(
+        t,
+        &sc.advance,
+        width,
+        style.break_words,
+        unbroken,
+        spaces,
+        &mut sc.lines,
+    );
     // A left-to-right paragraph on one line is shaped exactly as it was measured: the same
     // pieces with the same context.
     let reuse = ltr && bands.is_empty() && sc.lines.len() == 1 && sc.lines[0] == (0..t.len());
@@ -1006,6 +945,7 @@ fn layout_paragraph(
                         space,
                         style.break_words,
                         false,
+                        spaces.shifted(start),
                         &mut sc.rest,
                     );
                     sc.lines.truncate(next);
@@ -1013,7 +953,7 @@ fn layout_paragraph(
                     broken_at = space;
                 }
                 // Too narrow for its first word, it moves down past the bands beside it.
-                if inset == [0.0; 2] || first_word(t, &sc.advance, start, style.break_words) <= space {
+                if inset == [0.0; 2] || first_word(t, &sc.advance, start, style.break_words, spaces) <= space {
                     break;
                 }
                 top = bands
@@ -1110,11 +1050,7 @@ fn layout_paragraph(
         }
         // Trailing spaces hang: they sit at the logical end (visually right of a
         // left-to-right line, left of a right-to-left one).
-        let hang = {
-            let s = &t[line.clone()];
-            let trimmed = s.trim_end_matches(char::is_whitespace);
-            sc.advance[line.start + trimmed.len()..line.end].iter().sum::<f32>()
-        };
+        let hang = spaces.hanging(t, &sc.advance, line.clone());
         let line_rtl = rtl;
         let (x, w) = if line_rtl {
             (hang, pen - hang)
@@ -1189,20 +1125,6 @@ fn room(bands: &[Band], top: f32, height: f32) -> [f32; 2] {
         .iter()
         .filter(|b| b.top < top + height && b.bottom > top)
         .fold([0.0; 2], |[l, r], b| [l.max(b.left), r.max(b.right)])
-}
-
-/// The width (pixels) of what paragraph `t` must keep on a line starting at byte `start`, from each byte's
-/// `advance`: up to its first break opportunity, trailing spaces hanging, or its first cluster where `words`
-/// lets lines break anywhere.
-fn first_word(t: &str, advance: &[f32], start: usize, words: BreakWords) -> f32 {
-    let rest = &t[start..];
-    let end = if words == BreakWords::Anywhere {
-        rest.char_indices().nth(1).map_or(rest.len(), |(i, _)| i)
-    } else {
-        linebreaks(rest).next().map_or(rest.len(), |(bo, _)| bo)
-    };
-    let kept = rest[..end].trim_end_matches(char::is_whitespace).len();
-    advance[start..start + kept].iter().sum()
 }
 
 /// Characters that end a line wherever they are (UAX #14 classes BK, CR, LF and NL).
@@ -1337,6 +1259,7 @@ mod tests {
             inline_box: None,
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
+            spaces: SpaceHandling::Hang,
         };
         let mut simple = |text: &str, spans: &[Span], style: &ParagraphStyle| {
             let input = Input {
@@ -1384,6 +1307,7 @@ mod tests {
                     inline_box: None,
                     vertical_align: VerticalAlign::default(),
                     edges: [0.0; 2],
+                    spaces: SpaceHandling::Hang,
                 }];
                 let style = ParagraphStyle {
                     line_spacing,
@@ -1508,6 +1432,7 @@ mod tests {
                 inline_box: None,
                 vertical_align: VerticalAlign::default(),
                 edges: [0.0; 2],
+                spaces: SpaceHandling::Hang,
             }];
             for w in (2..240).step_by(3) {
                 let style = ParagraphStyle {
@@ -1569,6 +1494,7 @@ mod tests {
                     inline_box: None,
                     vertical_align: VerticalAlign::default(),
                     edges: [0.0; 2],
+                    spaces: SpaceHandling::Hang,
                 }];
                 layout(
                     shaper,
@@ -1681,6 +1607,7 @@ mod tests {
                 inline_box: None,
                 vertical_align: VerticalAlign::default(),
                 edges: [0.0; 2],
+                spaces: SpaceHandling::Hang,
             };
             let spans_sets = [
                 vec![span(0..text.len(), 0, 16.0, 0, 0.0)],
@@ -1691,24 +1618,35 @@ mod tests {
                     span(half..text.len(), 1, 22.0, 2, -0.5),
                 ],
             ];
-            for spans in &spans_sets {
-                for style in &styles {
-                    let input = |shortcuts| Input {
-                        text,
-                        spans,
-                        fonts,
-                        style,
-                        bands: &[],
-                        shortcuts,
-                    };
-                    let mut slow = Paragraphs::default();
-                    lay_out(&mut shaper, &input(false), ShapingFont::has_glyph, &mut slow);
-                    lay_out(&mut shaper, &input(true), ShapingFont::has_glyph, &mut fast);
-                    assert_eq!(fast, slow, "{text:?} {spans:?} {style:?}");
-                    assert_eq!(
-                        layout(&mut shaper, text, spans, fonts, style, ShapingFont::has_glyph),
-                        slow
-                    );
+            for spaces in [SpaceHandling::Hang, SpaceHandling::Preserve, SpaceHandling::BreakSpaces] {
+                for spans in &spans_sets {
+                    let spans: Vec<_> = spans
+                        .iter()
+                        .cloned()
+                        .map(|mut s| {
+                            s.spaces = spaces;
+                            s
+                        })
+                        .collect();
+                    let spans = &spans;
+                    for style in &styles {
+                        let input = |shortcuts| Input {
+                            text,
+                            spans,
+                            fonts,
+                            style,
+                            bands: &[],
+                            shortcuts,
+                        };
+                        let mut slow = Paragraphs::default();
+                        lay_out(&mut shaper, &input(false), ShapingFont::has_glyph, &mut slow);
+                        lay_out(&mut shaper, &input(true), ShapingFont::has_glyph, &mut fast);
+                        assert_eq!(fast, slow, "{text:?} {spans:?} {style:?}");
+                        assert_eq!(
+                            layout(&mut shaper, text, spans, fonts, style, ShapingFont::has_glyph),
+                            slow
+                        );
+                    }
                 }
             }
         }
@@ -1732,6 +1670,7 @@ mod tests {
             inline_box: None,
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
+            spaces: SpaceHandling::Hang,
         }];
         let lay = |shaper: &mut Shaper, align, bands: &[Band]| {
             let style = ParagraphStyle {
