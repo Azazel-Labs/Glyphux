@@ -541,10 +541,10 @@ fn lines_may_be_shorter_than_their_glyphs_reach() {
         let wrapped = ParagraphStyle {
             width: Some(90.0),
             wrap: true,
-            ..style.clone()
+            ..style
         };
         for style in [&style, &wrapped] {
-            let p = lay(text, &one(text, size), style.clone());
+            let p = lay(text, &one(text, size), *style);
             for (i, l) in p.lines.iter().enumerate() {
                 assert!((l.height - h).abs() < 1e-3, "{text:?}: {} vs {h}", l.height);
                 assert!((l.top - i as f32 * h).abs() < 1e-3, "{text:?} line {i} at {}", l.top);
