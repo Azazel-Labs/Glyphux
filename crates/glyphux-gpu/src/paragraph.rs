@@ -22,6 +22,7 @@ use unicode_bidi::{BidiClass, BidiInfo};
 mod breaking;
 #[cfg(test)]
 mod line_metrics_tests;
+mod metrics;
 pub use breaking::SpaceHandling;
 use breaking::{SpacePolicy, break_lines, first_word};
 
@@ -392,7 +393,10 @@ pub fn layout_into(
 }
 
 /// [`layout_into`] with lines set beside `bands`: each wrapping line in the room they leave where it sits, and
-/// aligned in that room. Without a width or wrapping, bands change nothing.
+/// aligned in that room. Candidate lines account for every run's metrics and inline box before final
+/// shaping. If a taller run reaches another band, the line is rebroken in the tighter room; that room
+/// stays narrowed even if the taller run moves to the next line. Without a width or wrapping, bands
+/// change nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn layout_around_into(
     shaper: &mut Shaper,
@@ -962,11 +966,16 @@ fn layout_paragraph(
     // A left-to-right paragraph on one line is shaped exactly as it was measured: the same
     // pieces with the same context.
     let reuse = ltr && bands.is_empty() && sc.lines.len() == 1 && sc.lines[0] == (0..t.len());
-    // Beside bands, the lines from each one on are broken again at the room it has where it sits, found with the
-    // paragraph's first span's line height (as CSS's strut).
+    // A provisional strut locates the first room. Each candidate line then accounts for all its
+    // runs and inline boxes before shaping, including floats reached only by a taller later run.
     let strut = (!bands.is_empty()).then(|| {
-        let span = &spans[span_at(spans, para.start)];
-        span_extents(fonts[span.fonts.min(fonts.len() - 1)][0], span, style).1
+        style.strut.map_or_else(
+            || {
+                let span = &spans[span_at(spans, para.start)];
+                span_extents(fonts[span.fonts.min(fonts.len() - 1)][0], span, style).1
+            },
+            |s| s.above + s.below,
+        )
     });
     let mut broken_at = width;
     let mut next = 0;
@@ -975,8 +984,9 @@ fn layout_paragraph(
         let mut inset = [0.0f32; 2];
         if let Some(strut) = strut {
             let start = sc.lines[next].start;
+            let mut probe = strut;
             loop {
-                inset = room(bands, top, strut);
+                inset = room(bands, top, probe);
                 let space = width - inset[0] - inset[1];
                 if space != broken_at {
                     break_lines(
@@ -994,11 +1004,19 @@ fn layout_paragraph(
                 }
                 // Too narrow for its first word, it moves down past the bands beside it.
                 if inset == [0.0; 2] || first_word(t, &sc.advance, start, style.break_words, spaces) <= space {
+                    let height =
+                        metrics::line_extents(input, &sc.items, para.start, sc.lines[next].clone(), &mut sc.aligned).1;
+                    if height > probe && room(bands, top, height) != inset {
+                        // Keep the tighter room even if rebreaking removes the tall run. A monotone
+                        // probe cannot oscillate between a wide tall line and a narrow short one.
+                        probe = height;
+                        continue;
+                    }
                     break;
                 }
                 top = bands
                     .iter()
-                    .filter(|b| b.top < top + strut && b.bottom > top)
+                    .filter(|b| b.top < top + probe && b.bottom > top)
                     .map(|b| b.bottom)
                     .fold(f32::INFINITY, f32::min);
             }
@@ -1097,32 +1115,7 @@ fn layout_paragraph(
         } else {
             (0.0, pen - hang)
         };
-        if let Some(strut) = style.strut {
-            fit.reach(strut.above, strut.below);
-        } else if fit.needs_strut || !sc.aligned.is_empty() {
-            // Legacy callers use the paragraph's first span as their implicit strut.
-            let span = &spans[span_at(spans, para.start)];
-            let (above, height) = span_extents(fonts[span.fonts.min(fonts.len() - 1)][0], span, style);
-            fit.reach(above, height - above);
-        }
-        // Union each run's half-leading extents, rather than combining unrelated maxima for ascent,
-        // descent and line height. Runs of different sizes can extend opposite sides of the baseline.
-        let (mut above, below) = fit.extents.unwrap_or_default();
-        let mut height = above + below;
-        // Pieces at its top or bottom: a taller one makes it taller, down from its top or up from its bottom.
-        let tallest = |top| {
-            sc.aligned
-                .iter()
-                .filter(|a| a.top == top)
-                .map(|a| a.above + a.below)
-                .fold(0.0, f32::max)
-        };
-        let bottoms = tallest(false);
-        if bottoms > height {
-            above += bottoms - height;
-            height = bottoms;
-        }
-        height = height.max(tallest(true));
+        let (above, height) = fit.finish(&sc.aligned, input, para.start);
         let baseline = top + above;
         let n = out.glyphs.len();
         for g in &mut out.glyphs[first..n] {

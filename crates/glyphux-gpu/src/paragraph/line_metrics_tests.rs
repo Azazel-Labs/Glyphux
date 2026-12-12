@@ -95,3 +95,84 @@ fn explicit_line_metrics_agree_with_and_without_shortcuts() {
         }
     }
 }
+
+#[test]
+fn later_tall_runs_and_objects_respect_every_intersected_band() {
+    let bytes = include_bytes!("../../../../examples/web-demo/assets/InterVariable-Latin.ttf");
+    let font = ShapingFont::new(0, Arc::new(bytes.to_vec()), 0).unwrap();
+    let mut shaper = Shaper::new();
+    for align in [
+        VerticalAlign::Raise(0.0),
+        VerticalAlign::Raise(30.0),
+        VerticalAlign::Top,
+        VerticalAlign::Bottom,
+    ] {
+        for object in [false, true] {
+            let text = "AA BB CC DD EE FF GG HH";
+            let spans = [
+                Span {
+                    range: 0..3,
+                    size: 20.0,
+                    line_height: Some(20.0),
+                    ..Default::default()
+                },
+                Span {
+                    range: 3..5,
+                    size: 60.0,
+                    line_height: Some(60.0),
+                    vertical_align: align,
+                    inline_box: object.then_some(InlineBox {
+                        width: 90.0,
+                        ascent: 48.0,
+                        descent: 12.0,
+                    }),
+                    ..Default::default()
+                },
+                Span {
+                    range: 5..text.len(),
+                    size: 20.0,
+                    line_height: Some(20.0),
+                    ..Default::default()
+                },
+            ];
+            let bands = [
+                Band {
+                    top: 0.0,
+                    bottom: 20.0,
+                    left: 60.0,
+                    right: 0.0,
+                },
+                Band {
+                    top: 20.0,
+                    bottom: 80.0,
+                    left: 150.0,
+                    right: 0.0,
+                },
+            ];
+            let style = ParagraphStyle {
+                width: Some(300.0),
+                strut: Some(LineStrut::new(16.0, 4.0, 20.0)),
+                ..Default::default()
+            };
+            let mut out = Paragraphs::default();
+            layout_around_into(
+                &mut shaper,
+                text,
+                &spans,
+                &[&[&font]],
+                &style,
+                &bands,
+                ShapingFont::has_glyph,
+                &mut out,
+            );
+            assert!(out.lines.len() > 1);
+            for line in &out.lines {
+                let inset = room(&bands, line.top, line.height);
+                assert!(
+                    line.x >= inset[0] && line.x + line.width <= 300.01 - inset[1],
+                    "{align:?}, object={object}: {line:?}"
+                );
+            }
+        }
+    }
+}
