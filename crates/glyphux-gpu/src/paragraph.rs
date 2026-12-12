@@ -664,6 +664,25 @@ pub fn ascii_line_into<T>(
     letter_spacing: f32,
     line_spacing: f32,
     out: &mut Vec<T>,
+    make: impl FnMut(u32, f32, f32, f32, u32) -> T,
+) -> Option<AsciiLine> {
+    let (a, d, h) = line_metrics(font, size, line_spacing);
+    let metrics = LineStrut::new(a.max(0.0), d.max(0.0), h.max(0.0));
+    ascii_line_into_with_metrics(shaper, text, font, size, letter_spacing, metrics, out, make)
+}
+
+/// [`ascii_line_into`] with final baseline extents supplied by the caller. These include any containing-block
+/// strut and the span's half-leading. The baseline and height are used while emitting glyphs, without a second
+/// pass over them. As with [`ascii_line_into`], this handles one unwrapped, baseline-aligned run.
+#[allow(clippy::too_many_arguments)]
+pub fn ascii_line_into_with_metrics<T>(
+    shaper: &mut Shaper,
+    text: &str,
+    font: &ShapingFont,
+    size: f32,
+    letter_spacing: f32,
+    metrics: LineStrut,
+    out: &mut Vec<T>,
     mut make: impl FnMut(u32, f32, f32, f32, u32) -> T,
 ) -> Option<AsciiLine> {
     let bytes = text.as_bytes();
@@ -677,11 +696,8 @@ pub fn ascii_line_into<T>(
     } else {
         crate::ascii::AsciiScript::Unset
     };
-    // As `ascii_line` has it, which is as `simple_ascii`, `place` and `lay_out` have it.
-    let (a, d, h) = line_metrics(font, size, line_spacing);
-    let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
-    let height = 0.0f32.max(h);
-    let baseline = 0.0 + 0.5 * (height - ascent - descent) + ascent;
+    let height = metrics.above + metrics.below;
+    let baseline = metrics.above;
     let spacing = letter_spacing;
     let start = out.len();
     out.reserve(bytes.len());

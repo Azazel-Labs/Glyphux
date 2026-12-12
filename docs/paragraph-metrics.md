@@ -20,5 +20,6 @@ Glyph outlines can extend outside a short line box; line metrics do not clip the
 combined. Top and bottom alignment then expand the line as needed.
 
 The direct `ascii_line` and `ascii_line_into` APIs retain their single-font,
-relative-spacing contract. Use paragraph layout for an explicit containing-block
-strut. Its ASCII shortcut and general path both apply the same absolute metrics.
+relative-spacing contract. `ascii_line_into_with_metrics` accepts the final union
+of run and strut extents and emits glyphs directly at that baseline. Paragraph
+layout's ASCII shortcut and general path both apply the same absolute metrics.
