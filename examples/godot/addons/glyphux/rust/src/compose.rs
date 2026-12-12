@@ -317,6 +317,7 @@ pub fn rich_content(
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: SpaceHandling::Hang,
+            line_height: None,
         });
     }
     out

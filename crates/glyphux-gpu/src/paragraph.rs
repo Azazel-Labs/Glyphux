@@ -20,6 +20,8 @@ use std::ops::Range;
 
 use unicode_bidi::{BidiClass, BidiInfo};
 mod breaking;
+#[cfg(test)]
+mod line_metrics_tests;
 pub use breaking::SpaceHandling;
 use breaking::{SpacePolicy, break_lines, first_word};
 
@@ -84,6 +86,28 @@ pub struct Span {
     pub edges: [f32; 2],
     /// How preserved spaces contribute to line width and wrapping. No input is collapsed.
     pub spaces: SpaceHandling,
+    /// Absolute line box height in pixels, including half-leading above and below the font's extents.
+    /// `None` uses the font's natural line height times [`ParagraphStyle::line_spacing`].
+    pub line_height: Option<f32>,
+}
+
+/// Minimum baseline extents on every line, normally supplied by a containing block's font and line height.
+/// Either extent may be negative when the line height is shorter than the font's extents.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LineStrut {
+    pub above: f32,
+    pub below: f32,
+}
+
+impl LineStrut {
+    /// Font ascent and descent in pixels (descent positive), with half of the leading on each side.
+    pub fn new(ascent: f32, descent: f32, height: f32) -> Self {
+        let above = 0.5 * (height - ascent - descent) + ascent;
+        Self {
+            above,
+            below: height - above,
+        }
+    }
 }
 
 /// The spacing after glyph `i` of a piece's `glyphs`: `spacing` when it ends its cluster, else none.
@@ -128,6 +152,8 @@ pub struct ParagraphStyle {
     pub base_rtl: Option<bool>,
     /// Where lines may break inside a word, as CSS's `overflow-wrap` and `word-break` say.
     pub break_words: BreakWords,
+    /// Minimum baseline extents on every line. This is independent of which span starts the paragraph.
+    pub strut: Option<LineStrut>,
 }
 
 /// Where a wrapping paragraph's lines may break besides its break opportunities (spaces, hyphens, and the like).
@@ -152,6 +178,7 @@ impl Default for ParagraphStyle {
             line_spacing: 1.0,
             base_rtl: None,
             break_words: BreakWords::Overflowing,
+            strut: None,
         }
     }
 }
@@ -257,19 +284,22 @@ struct Aligned {
 /// How tall a line is, as its pieces are placed.
 #[derive(Default)]
 struct LineFit {
-    /// The tallest ascent, descent and line height of its text on the baseline.
-    ascent: f32,
-    descent: f32,
-    height: f32,
-    /// How far its boxes and raised text reach above and below the baseline, if it has any.
-    boxes: Option<(f32, f32)>,
+    /// Union of the half-leading extents of its text, boxes and strut.
+    extents: Option<(f32, f32)>,
+    /// Boxes or raised text require the implicit strut when the caller supplied none.
+    needs_strut: bool,
 }
 
 impl LineFit {
     fn reach(&mut self, above: f32, below: f32) {
-        let (a, b) = self.boxes.get_or_insert((0.0, 0.0));
+        let (a, b) = self.extents.get_or_insert((above, below));
         *a = a.max(above);
         *b = b.max(below);
+    }
+
+    fn reach_box(&mut self, above: f32, below: f32) {
+        self.needs_strut = true;
+        self.reach(above, below);
     }
 
     /// Fits text placed as `glyphs`, with its font's ascent, descent and line height, aligned by `align`.
@@ -282,14 +312,13 @@ impl LineFit {
     ) {
         match align {
             VerticalAlign::Raise(0.0) => {
-                self.ascent = self.ascent.max(a);
-                self.descent = self.descent.max(d);
-                self.height = self.height.max(h);
+                let above = 0.5 * (h - a - d) + a;
+                self.reach(above, h - above);
             }
             VerticalAlign::Raise(r) => {
                 // Its line box, half the leading above and half below, raised.
                 let above = 0.5 * (h - a - d) + a;
-                self.reach(above + r, h - above - r);
+                self.reach_box(above + r, h - above - r);
             }
             VerticalAlign::Top | VerticalAlign::Bottom => {
                 let above = 0.5 * (h - a - d) + a;
@@ -509,16 +538,14 @@ fn simple_ascii(
         return wrap_ascii(shaper, sc, input, &item, font, width, out);
     }
     let pen = place(out, &sc.measured, &item, span, fonts.len(), 0.0, 0);
-    let (a, d, h) = line_metrics(font, size, style.line_spacing);
-    let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
+    let (above, height) = span_extents(font, span, style);
     let tail = SpacePolicy::new(spans, 0).trailing_start(text, 0..text.len());
     let hang = sc.measured[tail..]
         .iter()
         .map(|g| g.advance * size + spacing)
         .sum::<f32>();
     let top = 0.0f32;
-    let height = 0.0f32.max(h);
-    let baseline = top + 0.5 * (height - ascent - descent) + ascent;
+    let baseline = top + above;
     for g in &mut out.glyphs {
         g.y += baseline;
     }
@@ -715,10 +742,7 @@ fn wrap_ascii(
     sc.advance.push(0.0);
     let spaces = SpacePolicy::new(spans, 0);
     break_lines(t, &sc.advance, width, style.break_words, false, spaces, &mut sc.lines);
-    let (a, d, h) = line_metrics(font, size, style.line_spacing);
-    let (ascent, descent) = (0.0f32.max(a), 0.0f32.max(d));
-    let height = 0.0f32.max(h);
-    let leading = 0.5 * (height - ascent - descent);
+    let (above, height) = span_extents(font, span, style);
     let mut top = 0.0f32;
     for line in sc.lines.iter().cloned() {
         let first = out.glyphs.len();
@@ -742,7 +766,7 @@ fn wrap_ascii(
             }
         }
         let hang = spaces.hanging(t, &sc.advance, line.clone());
-        let baseline = top + leading + ascent;
+        let baseline = top + above;
         let n = out.glyphs.len();
         for g in &mut out.glyphs[first..n] {
             g.y += baseline;
@@ -790,7 +814,7 @@ fn layout_paragraph(
         // An empty paragraph still takes a line, in its span's size.
         let span = &spans[span_at(spans, para.start.min(text.len().saturating_sub(1)))];
         let font = fonts[span.fonts.min(fonts.len() - 1)][0];
-        let (ascent, height) = metrics(font, span.size, style.line_spacing);
+        let (ascent, height) = span_extents(font, span, style);
         let n = out.glyphs.len();
         out.lines.push(LaidLine {
             range: para.clone(),
@@ -926,7 +950,7 @@ fn layout_paragraph(
     // paragraph's first span's line height (as CSS's strut).
     let strut = (!bands.is_empty()).then(|| {
         let span = &spans[span_at(spans, para.start)];
-        metrics(fonts[span.fonts.min(fonts.len() - 1)][0], span.size, style.line_spacing).1
+        span_extents(fonts[span.fonts.min(fonts.len() - 1)][0], span, style).1
     });
     let mut broken_at = width;
     let mut next = 0;
@@ -989,7 +1013,7 @@ fn layout_paragraph(
                 if k != last {
                     last = k;
                     let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
-                    m = line_metrics(font, span.size, style.line_spacing);
+                    m = span_metrics(font, span, style);
                 }
                 let (glyphs, from) = (&sc.measured[glyphs], out.glyphs.len());
                 pen = place(out, glyphs, item, span, fonts.len(), pen, para.start) + after;
@@ -1028,7 +1052,7 @@ fn layout_paragraph(
                     continue;
                 }
                 let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
-                let m = line_metrics(font, span.size, style.line_spacing);
+                let m = span_metrics(font, span, style);
                 let from = out.glyphs.len();
                 shaper.script_runs_into(t, piece, &mut sc.scripts);
                 if run_rtl {
@@ -1057,26 +1081,18 @@ fn layout_paragraph(
         } else {
             (0.0, pen - hang)
         };
-        let LineFit {
-            ascent,
-            descent,
-            mut height,
-            boxes,
-        } = fit;
-        // As CSS has it, a line may be shorter than its font's extents: the half-leading goes below zero, and
-        // glyphs reach past the line's top and bottom.
-        let mut above = 0.5 * (height - ascent - descent) + ascent;
-        if boxes.is_some() || !sc.aligned.is_empty() {
-            let (box_above, box_below) = boxes.unwrap_or_default();
-            // The paragraph's first span sets the line's least height, as CSS's strut does, then its text and
-            // boxes all sit by the baseline: the line reaches as far above and below it as any of them.
+        if let Some(strut) = style.strut {
+            fit.reach(strut.above, strut.below);
+        } else if fit.needs_strut || !sc.aligned.is_empty() {
+            // Legacy callers use the paragraph's first span as their implicit strut.
             let span = &spans[span_at(spans, para.start)];
-            let (strut_above, strut_height) =
-                metrics(fonts[span.fonts.min(fonts.len() - 1)][0], span.size, style.line_spacing);
-            let below = (height - above).max(strut_height - strut_above).max(box_below);
-            above = above.max(strut_above).max(box_above);
-            height = above + below;
+            let (above, height) = span_extents(fonts[span.fonts.min(fonts.len() - 1)][0], span, style);
+            fit.reach(above, height - above);
         }
+        // Union each run's half-leading extents, rather than combining unrelated maxima for ascent,
+        // descent and line height. Runs of different sizes can extend opposite sides of the baseline.
+        let (mut above, below) = fit.extents.unwrap_or_default();
+        let mut height = above + below;
         // Pieces at its top or bottom: a taller one makes it taller, down from its top or up from its bottom.
         let tallest = |top| {
             sc.aligned
@@ -1201,7 +1217,7 @@ fn place_box(
     match span.vertical_align {
         VerticalAlign::Raise(r) => {
             out.glyphs[at].y = -r;
-            fit.reach(b.ascent + r, b.descent - r);
+            fit.reach_box(b.ascent + r, b.descent - r);
         }
         align => aligned.push(Aligned {
             glyphs: at..at + 1,
@@ -1223,9 +1239,17 @@ fn line_metrics(font: &ShapingFont, size: f32, spacing: f32) -> (f32, f32, f32) 
     )
 }
 
-fn metrics(font: &ShapingFont, size: f32, spacing: f32) -> (f32, f32) {
-    let (a, d, h) = line_metrics(font, size, spacing);
-    (0.5 * (h - a - d) + a, h)
+fn span_metrics(font: &ShapingFont, span: &Span, style: &ParagraphStyle) -> (f32, f32, f32) {
+    let (a, d, h) = line_metrics(font, span.size, style.line_spacing);
+    (a, d, span.line_height.unwrap_or(h))
+}
+
+fn span_extents(font: &ShapingFont, span: &Span, style: &ParagraphStyle) -> (f32, f32) {
+    let (a, d, h) = span_metrics(font, span, style);
+    let own = LineStrut::new(a, d, h);
+    let strut = style.strut.unwrap_or(own);
+    let above = own.above.max(strut.above);
+    (above, above + own.below.max(strut.below))
 }
 
 #[cfg(test)]
@@ -1260,6 +1284,7 @@ mod tests {
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: SpaceHandling::Hang,
+            line_height: None,
         };
         let mut simple = |text: &str, spans: &[Span], style: &ParagraphStyle| {
             let input = Input {
@@ -1308,6 +1333,7 @@ mod tests {
                     vertical_align: VerticalAlign::default(),
                     edges: [0.0; 2],
                     spaces: SpaceHandling::Hang,
+                    line_height: None,
                 }];
                 let style = ParagraphStyle {
                     line_spacing,
@@ -1433,6 +1459,7 @@ mod tests {
                 vertical_align: VerticalAlign::default(),
                 edges: [0.0; 2],
                 spaces: SpaceHandling::Hang,
+                line_height: None,
             }];
             for w in (2..240).step_by(3) {
                 let style = ParagraphStyle {
@@ -1495,6 +1522,7 @@ mod tests {
                     vertical_align: VerticalAlign::default(),
                     edges: [0.0; 2],
                     spaces: SpaceHandling::Hang,
+                    line_height: None,
                 }];
                 layout(
                     shaper,
@@ -1608,6 +1636,7 @@ mod tests {
                 vertical_align: VerticalAlign::default(),
                 edges: [0.0; 2],
                 spaces: SpaceHandling::Hang,
+                line_height: None,
             };
             let spans_sets = [
                 vec![span(0..text.len(), 0, 16.0, 0, 0.0)],
@@ -1671,6 +1700,7 @@ mod tests {
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: SpaceHandling::Hang,
+            line_height: None,
         }];
         let lay = |shaper: &mut Shaper, align, bands: &[Band]| {
             let style = ParagraphStyle {

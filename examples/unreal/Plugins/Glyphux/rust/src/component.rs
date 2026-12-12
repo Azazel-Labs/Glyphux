@@ -191,6 +191,7 @@ impl GlyphuxTextComponent {
                 line_spacing: self.line_spacing(),
                 base_rtl: None,
                 break_words: glyphux_gpu::paragraph::BreakWords::Overflowing,
+                strut: None,
             },
             underline_links: true,
         }

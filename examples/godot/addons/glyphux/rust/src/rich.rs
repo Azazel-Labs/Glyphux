@@ -328,6 +328,7 @@ impl GlyphuxRichLabel {
             line_spacing: self.line_spacing,
             base_rtl: None,
             break_words: glyphux_wgpu::glyphux_gpu::paragraph::BreakWords::Overflowing,
+            strut: None,
         };
         let core = &mut self.core;
         let laid = server::with(|s| {

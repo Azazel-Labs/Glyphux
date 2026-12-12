@@ -31,6 +31,7 @@ fn one(text: &str, size: f32) -> Vec<Span> {
         vertical_align: VerticalAlign::default(),
         edges: [0.0; 2],
         spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+        line_height: None,
     }]
 }
 
@@ -49,6 +50,7 @@ fn with_box(before: &str, b: InlineBox, after: &str, size: f32) -> (String, Vec<
         vertical_align: VerticalAlign::default(),
         edges: [0.0; 2],
         spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+        line_height: None,
     };
     let spans = vec![span(0..at, None), span(at..end, Some(b)), span(end..text.len(), None)];
     (text, spans)
@@ -338,6 +340,7 @@ fn mixed_sizes_share_a_line() {
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+            line_height: None,
         },
         Span {
             range: 6..9,
@@ -349,6 +352,7 @@ fn mixed_sizes_share_a_line() {
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+            line_height: None,
         },
     ];
     let p = lay(text, &spans, ParagraphStyle::default());

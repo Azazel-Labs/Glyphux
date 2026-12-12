@@ -333,6 +333,7 @@ impl GlyphuxLabel3D {
             line_spacing: self.line_spacing,
             base_rtl: None,
             break_words: glyphux_wgpu::glyphux_gpu::paragraph::BreakWords::Overflowing,
+            strut: None,
         };
         let text = self.text.to_string();
         let (align, vertical, pixel_size) = (self.align, self.vertical_align, self.pixel_size);
@@ -364,6 +365,7 @@ impl GlyphuxLabel3D {
                         vertical_align: glyphux_wgpu::glyphux_gpu::paragraph::VerticalAlign::default(),
                         edges: [0.0; 2],
                         spaces: SpaceHandling::Hang,
+                        line_height: None,
                     }];
                     core.layout(s, &text, &spans, vec![fonts], vec![style.clone()], &paragraph);
                 }

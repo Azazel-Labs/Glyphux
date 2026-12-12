@@ -274,6 +274,7 @@ mod tests {
             Span {
                 range: 4..6,
                 spaces: SpaceHandling::Hang,
+                line_height: None,
                 ..Span::default()
             },
         ];
