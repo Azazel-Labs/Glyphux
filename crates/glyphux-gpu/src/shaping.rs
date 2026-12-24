@@ -110,7 +110,8 @@ impl ShapingFont {
     }
 
     /// COLR artwork for a shaped glyph ID, including variation selectors and ligatures
-    /// already resolved by the shaper. Bitmap-only and SVG glyphs return an error.
+    /// already resolved by the shaper. Bitmap-only and SVG glyphs return an error:
+    /// see [`Self::color_art`].
     pub fn color_glyph(
         &self,
         glyph: u32,
@@ -125,6 +126,26 @@ impl ShapingFont {
             palette,
             foreground,
         )
+    }
+
+    /// Whether the font draws glyphs in color: see [`OutlineFont::has_color`].
+    pub fn has_color(&self) -> bool {
+        self.outlines().is_some_and(|f| f.has_color())
+    }
+
+    /// The color artwork of a shaped glyph id, shapes or a picture, to draw a size at a time:
+    /// see [`OutlineFont::color_art`].
+    pub fn color_art(
+        &self,
+        glyph: u32,
+        palette: u16,
+        foreground: [u8; 4],
+    ) -> Result<glyphux::color::ColorArt, glyphux::color::ColorError> {
+        let font = self
+            .outlines()
+            .ok_or(glyphux::color::ColorError::Invalid("font face"))?;
+        let glyph = u16::try_from(glyph).map_err(|_| glyphux::color::ColorError::Invalid("glyph index"))?;
+        font.color_art(glyph, palette, foreground)
     }
 
     /// The glyph `c` maps to, through the shaper's own (cached) character map.

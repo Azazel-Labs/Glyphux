@@ -7,7 +7,11 @@ mod buffers;
 mod fields;
 pub use buffers::ColorBuffers;
 #[cfg(feature = "font")]
+mod art;
+#[cfg(feature = "font")]
 mod font;
+#[cfg(feature = "font")]
+pub use art::{ArtPaint, ArtStep, ColorArt, ColorImage, ColorPicture, ColorShapes};
 
 pub use fields::{ColorField, ColorFieldConfig, ColorTile, TileMode};
 

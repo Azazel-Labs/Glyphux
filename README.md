@@ -33,6 +33,9 @@ grown into a text rendering system with GPU generation, worker threads and color
   fonts become distance fields on shared color atlas pages, plus tables of solid colors
   and gradients. The shader combines them while drawing, so emoji can move, rotate and
   scale with the rest of the text. See [how color emoji work](#color-emoji).
+- **Every other color emoji as pixels.** Artwork that does not fit a distance field, and
+  fonts that hold emoji as pictures (Apple's and Google's older ones), are drawn to an
+  image at the size you ask for: see [color glyphs](docs/color-glyphs.md#any-color-glyph-as-pixels).
 
 The generator supports true SDF, pseudo-SDF, **multi-channel SDF (MSDF)** and
 **MSDF with the true SDF in alpha (MTSDF)**, for both font glyphs and vector shapes.

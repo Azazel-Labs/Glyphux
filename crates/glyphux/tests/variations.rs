@@ -2,6 +2,8 @@
 
 #[path = "support/variable_font.rs"]
 mod fixture;
+#[path = "support/sfnt.rs"]
+mod sfnt;
 
 use glyphux::io::font::{Font, FontScaling};
 

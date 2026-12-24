@@ -1,5 +1,41 @@
 # Color glyphs
 
+There are two ways to draw them:
+
+- `Font::color_art` (`ShapingFont::color_art` for shaped text) reads any color glyph but SVG ones,
+  and `ColorArt::render` draws it to pixels at a size. Use it for text that needs every emoji of
+  every font: see [any color glyph, as pixels](#any-color-glyph-as-pixels).
+- `ColorField` draws at any size and angle from one texture on the GPU, for artwork that fits it.
+  The rest of this page is about it.
+
+## Any color glyph, as pixels
+
+```rust
+use glyphux::io::font::{Font, FontScaling};
+
+let bytes = std::fs::read("seguiemj.ttf")?;
+let font = Font::from_bytes(&bytes, 0, FontScaling::EmNormalized)?;
+let glyph = font.glyph_index('\u{1f525}').ok_or("missing fire glyph")?;
+let art = font.color_art(glyph, 0, [0, 0, 0, 255])?;
+let image = art.render(32.0, 0.0).ok_or("nothing to draw")?; // 32 pixels an em, upright
+// image.rgba is premultiplied sRGB; its top left pixel goes at (x, y) from the glyph's origin.
+```
+
+It reads:
+
+- COLRv0 and COLRv1 with every paint (linear, two-circle radial and sweep gradients), nested
+  clips, clip boxes that cut and all the blend modes. Gradients and blending run in sRGB, as in
+  browsers.
+- PNG pictures in `sbix` (Apple Color Emoji) and `CBDT` (Noto Color Emoji before COLRv1), from the
+  largest size the font has. They stay as sharp as that size.
+
+SVG glyphs, and `sbix` pictures that are not PNG, are not read. A glyph without artwork is a
+`ColorError::Unsupported`: draw its outline. `ColorArt::uses_foreground` tells whether an image
+depends on the text's color, so that others can be cached without it. `ColorArt::to_picture` keeps
+the artwork as a PNG of a size you choose, to save or send without its font.
+
+## From a font to a color field
+
 For offline distance atlas and buffer baking, use
 `glyphux-atlas color --font font.ttf --text "🔥" -o fire-atlas`.
 See the [baked format and loader guide](color-atlas-format.md) for pages, binary tables
@@ -93,7 +129,8 @@ outer coverage remain separate. The interpolation convention follows the
 - Affine transforms in imported artwork. Clip boxes are accepted only when they
   contain every transformed outline control point. Nested outline clips, isolated
   compositing groups, sweep gradients and non-concentric/non-expanding radial
-  gradients produce explicit errors. Bitmap-only and SVG color fonts are not supported.
+  gradients produce explicit errors, as do glyphs that are pictures: draw those with
+  `Font::color_art`. SVG color fonts are not supported.
 - Uniform screen scaling and rotation. The GPU derives coverage from screen-space
   derivatives. Non-square instance rectangles and sizes below the compiled minimum
   return errors. The default minimum is 16 pixels across the normalized glyph domain,

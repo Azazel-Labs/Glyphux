@@ -1,0 +1,277 @@
+#![cfg(feature = "font")]
+//! Color artwork: COLR shapes and pictures in fonts, drawn to pixels.
+
+#[path = "support/sfnt.rs"]
+mod sfnt;
+
+use glyphux::color::{
+    Affine, ArtPaint, ArtStep, ColorArt, ColorError, ColorImage, ColorLine, ColorShapes, ColorStop, Extend,
+};
+use glyphux::io::font::ttf_parser::colr::CompositeMode;
+use glyphux::io::font::{Font, FontScaling};
+use glyphux::io::png::encode_png;
+use glyphux::{Bounds, Shape, Vec2};
+use sfnt::{sfnt, words};
+
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// The pixel `x`, `y` from the glyph's origin, y down; clear outside the image.
+fn pixel(i: &ColorImage, x: i32, y: i32) -> [u8; 4] {
+    let (x, y) = (x - i.x, y - i.y);
+    if x < 0 || y < 0 || x >= i.width as i32 || y >= i.height as i32 {
+        return [0; 4];
+    }
+    let at = (y as usize * i.width as usize + x as usize) * 4;
+    i.rgba[at..at + 4].try_into().unwrap()
+}
+
+fn close(got: [u8; 4], want: [u8; 4]) {
+    assert!(
+        got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2),
+        "{got:?}, not {want:?}"
+    );
+}
+
+fn rect(l: f64, b: f64, r: f64, t: f64) -> ArtStep {
+    ArtStep::PushClip(Shape::from_description(&format!("{{ {l},{b}; {r},{b}; {r},{t}; {l},{t}; # }}")).unwrap())
+}
+
+/// Steps drawn over the whole em, 10 pixels a side.
+fn draw(steps: Vec<ArtStep>) -> ColorImage {
+    let shapes = ColorShapes {
+        steps,
+        bounds: Bounds {
+            left: 0.0,
+            bottom: 0.0,
+            right: 1.0,
+            top: 1.0,
+        },
+        uses_foreground: false,
+    };
+    ColorArt::Shapes(shapes).render(10.0, 0.0).unwrap()
+}
+
+fn red_to_blue() -> ColorLine {
+    let stop = |offset, color| ColorStop { offset, color };
+    ColorLine {
+        stops: vec![stop(0.0, RED), stop(1.0, BLUE)],
+        extend: Extend::Pad,
+    }
+}
+
+#[test]
+fn clips_cut_each_other_and_cover_part_of_a_pixel() {
+    let i = draw(vec![
+        rect(0.0, 0.0, 0.55, 1.0),
+        rect(0.2, 0.0, 1.0, 1.0),
+        ArtStep::Fill(ArtPaint::Solid(RED)),
+        ArtStep::PopClip,
+        ArtStep::PopClip,
+    ]);
+    assert_eq!((i.x, i.y, i.width, i.height), (0, -10, 10, 10));
+    for y in [-10, -5, -1] {
+        assert_eq!(pixel(&i, 1, y), [0; 4]);
+        assert_eq!(pixel(&i, 2, y), [255, 0, 0, 255]);
+        close(pixel(&i, 5, y), [128, 0, 0, 128]);
+        assert_eq!(pixel(&i, 6, y), [0; 4]);
+    }
+}
+
+#[test]
+fn slanted_and_curved_edges_cover_their_area() {
+    for text in [
+        // A triangle and a leaf over it, both past the image's sides.
+        "{ -2,0; 3,0; 0.4,0.97; # }",
+        "{ 0.1,0.1; (-0.8,0.6); 0.9,0.9; (1.7,0.2); # }",
+        "{ 0.1,0.1; (0.1,0.7; 0.4,0.95); 0.9,0.9; (0.7,0.3); # }",
+    ] {
+        let shape = Shape::from_description(text).unwrap();
+        let i = draw(vec![
+            ArtStep::PushClip(shape.clone()),
+            ArtStep::Fill(ArtPaint::Solid(RED)),
+            ArtStep::PopClip,
+        ]);
+        for y in 0..10 {
+            for x in 0..10 {
+                let inside = (0..1024)
+                    .filter(|k| {
+                        let p = Vec2::new(
+                            (f64::from(x) + (f64::from(k % 32) + 0.5) / 32.0) / 10.0,
+                            (f64::from(y) + (f64::from(k / 32) + 0.5) / 32.0) / 10.0,
+                        );
+                        shape.contains(p, glyphux::FillRule::NonZero)
+                    })
+                    .count();
+                let got = f64::from(pixel(&i, x, -y - 1)[3]) / 255.0;
+                let want = inside as f64 / 1024.0;
+                assert!((got - want).abs() < 0.05, "{text} at {x}, {y}: {got}, not {want}");
+            }
+        }
+    }
+}
+
+#[test]
+fn groups_blend_whole_and_ignore_the_clips_around_them_inside() {
+    // A square of half red, cut to where a second one is: the mask a source-in group makes.
+    let i = draw(vec![
+        rect(0.0, 0.0, 1.0, 1.0),
+        ArtStep::PushGroup(CompositeMode::SourceOver),
+        rect(0.0, 0.0, 0.5, 1.0),
+        ArtStep::Fill(ArtPaint::Solid([0.0, 0.0, 0.0, 0.5])),
+        ArtStep::PopClip,
+        ArtStep::PushGroup(CompositeMode::SourceIn),
+        rect(0.2, 0.0, 1.0, 1.0),
+        ArtStep::Fill(ArtPaint::Solid(RED)),
+        ArtStep::PopClip,
+        ArtStep::PopGroup,
+        ArtStep::PopGroup,
+        ArtStep::PopClip,
+    ]);
+    assert_eq!(pixel(&i, 0, -5), [0; 4]);
+    close(pixel(&i, 3, -5), [128, 0, 0, 128]);
+    assert_eq!(pixel(&i, 7, -5), [0; 4]);
+}
+
+#[test]
+fn gradients() {
+    let at = |p: &ArtPaint, x: f64, y: f64| p.evaluate(Vec2::new(x, y)).map(|v| (v * 255.0).round() as u8);
+    // Between a point and a circle beside it: a cone, clear outside.
+    let cone = ArtPaint::Radial {
+        inverse: Affine::IDENTITY,
+        center: [Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0)],
+        radius: [0.0, 1.0],
+        line: red_to_blue(),
+    };
+    close(at(&cone, 1.5, 0.0), [128, 0, 127, 255]);
+    close(at(&cone, 40.0, 0.0), [0, 0, 255, 255]);
+    close(at(&cone, 0.0, 1.0), [0; 4]);
+    close(at(&cone, -1.0, 0.0), [0; 4]);
+    // Circles of one size: a band.
+    let band = ArtPaint::Radial {
+        inverse: Affine::IDENTITY,
+        center: [Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0)],
+        radius: [1.0, 1.0],
+        line: red_to_blue(),
+    };
+    close(at(&band, 1.0, 0.0), [128, 0, 127, 255]);
+    close(at(&band, 3.0, 1.1), [0; 4]);
+    // A quarter turn from the right to the top.
+    let sweep = ArtPaint::Sweep {
+        inverse: Affine::IDENTITY,
+        center: Vec2::ZERO,
+        angle: [0.0, 90.0],
+        line: red_to_blue(),
+    };
+    close(at(&sweep, 1.0, 1.0), [128, 0, 127, 255]);
+    close(at(&sweep, -1.0, 0.0), [0, 0, 255, 255]);
+}
+
+#[test]
+fn real_colr_fonts() {
+    let load = |data: &'static [u8], c: char| {
+        let font = Font::from_bytes(data, 0, FontScaling::EmNormalized).unwrap();
+        assert!(font.has_color());
+        font.color_art(font.glyph_index(c).unwrap(), 0, [0, 0, 0, 255]).unwrap()
+    };
+    let noto = include_bytes!("assets/Noto-COLRv1-Subset.ttf");
+    let twemoji = include_bytes!("assets/Twemoji-Subset.ttf");
+    // The grinning face: yellow with dark eyes and white teeth.
+    let face = load(noto, '\u{1f600}');
+    assert!(!face.uses_foreground());
+    let i = face.render(100.0, 0.0).unwrap();
+    let count = |f: fn(&[u8]) -> bool| i.rgba.chunks(4).filter(|c| f(c)).count();
+    assert!(count(|c| c[0] > 230 && c[1] > 150 && c[2] < 120) > 4000);
+    assert!(count(|c| c[3] == 255 && c[0] < 110) > 200);
+    assert!(count(|c| c[0] > 240 && c[1] > 240 && c[2] > 240) > 200);
+    assert_eq!(pixel(&i, i.x, i.y), [0; 4]);
+    for (data, c) in [(&noto[..], '\u{1f525}'), (noto, '\u{1f916}'), (twemoji, '\u{1f916}')] {
+        let i = load(data, c).render(40.0, 0.0).unwrap();
+        let solid = i.rgba.chunks(4).filter(|c| c[3] == 255).count();
+        assert!(solid > 300 && i.width < 60 && i.height < 60, "{c}: {solid} in {i:?}");
+    }
+    // As a picture, the same pixels at its size.
+    let picture = ColorArt::Picture(face.to_picture(100.0).unwrap());
+    let again = picture.render(100.0, 0.0).unwrap();
+    assert_eq!(
+        (again.x, again.y, again.width, again.height),
+        (i.x, i.y, i.width, i.height)
+    );
+    assert!(again.rgba.iter().zip(&i.rgba).all(|(a, b)| a.abs_diff(*b) <= 1));
+    // Leaning moves each row by its own height.
+    let (up, lean) = (face.render(50.0, 0.0).unwrap(), face.render(50.0, 0.25).unwrap());
+    assert!(lean.width > up.width + 8 && lean.height == up.height);
+}
+
+/// A font whose glyph 1 is `png`, `at` its bottom left corner, in a strike of 20 pixels an em. Glyph 0 has none.
+fn picture_font(table: &str, png: &[u8], at: [i8; 2]) -> Vec<u8> {
+    let mut head = vec![0; 54];
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    let base = |mut tables: Vec<(&'static [u8; 4], Vec<u8>)>| {
+        tables.extend([
+            (b"head", head.clone()),
+            (b"hhea", vec![0; 36]),
+            (b"maxp", vec![0, 0, 0x50, 0, 0, 2]),
+        ]);
+        tables
+    };
+    let len = png.len() as i32;
+    if table == "sbix" {
+        // One strike, 12 bytes in: its size, where the three glyphs' data starts, and the data.
+        let mut sbix = words(&[1, 1, 0, 1, 0, 12, 20, 72, 0, 16, 0, 16, 0, 24 + len]);
+        sbix.extend(words(&[i32::from(at[0]), i32::from(at[1])]));
+        sbix.extend(b"png ");
+        sbix.extend(png);
+        let mut tables = base(vec![]);
+        tables.push((b"sbix", sbix));
+        return sfnt(&tables);
+    }
+    // One size, of one run of glyphs, whose data is in format 17: small metrics, a length, a PNG.
+    let mut cblc = words(&[3, 0, 0, 1, 0, 56, 0, 24, 0, 1, 0, 0]);
+    cblc.extend([0; 24]);
+    cblc.extend(words(&[1, 1]));
+    cblc.extend([20, 20, 32, 1]);
+    cblc.extend(words(&[1, 1, 0, 8, 1, 17, 0, 4, 0, 0, 0, 9 + len]));
+    let mut cbdt = words(&[3, 0]);
+    let [height, width] = [png[23], png[19]];
+    cbdt.extend([height, width, at[0] as u8, (at[1] + height as i8) as u8, 20]);
+    cbdt.extend((len as u32).to_be_bytes());
+    cbdt.extend(png);
+    sfnt(&base(vec![(b"CBDT", cbdt), (b"CBLC", cblc)]))
+}
+
+#[test]
+fn pictures() {
+    // Red over blue, 20 by 10, two pixels right of the origin and four below it.
+    let half = |c: [u8; 4]| [c; 100].concat();
+    let png = encode_png(20, 10, 4, &[half([255, 0, 0, 255]), half([0, 0, 255, 128])].concat());
+    for table in ["sbix", "CBDT"] {
+        let data = picture_font(table, &png, [2, -4]);
+        let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+        assert!(font.has_color(), "{table}");
+        assert!(matches!(font.color_art(0, 0, [0; 4]), Err(ColorError::Unsupported(_))));
+        let art = font.color_art(1, 0, [0; 4]).unwrap();
+        // At its own size, its own pixels.
+        let i = art.render(20.0, 0.0).unwrap();
+        assert_eq!((i.x, i.y, i.width, i.height), (2, -6, 20, 10), "{table}");
+        assert_eq!(pixel(&i, 2, -6), [255, 0, 0, 255]);
+        assert_eq!(pixel(&i, 21, -2), [255, 0, 0, 255]);
+        assert_eq!(pixel(&i, 21, 3), [0, 0, 128, 128]);
+        // Half and twice as large.
+        let i = art.render(10.0, 0.0).unwrap();
+        assert_eq!((i.x, i.y, i.width, i.height), (1, -3, 10, 5));
+        close(pixel(&i, 5, -2), [255, 0, 0, 255]);
+        let i = art.render(40.0, 0.0).unwrap();
+        assert_eq!((i.x, i.y, i.width, i.height), (4, -12, 40, 20));
+        close(pixel(&i, 20, -8), [255, 0, 0, 255]);
+        close(pixel(&i, 20, 5), [0, 0, 128, 128]);
+        // Leaning a pixel right for each up.
+        let i = art.render(20.0, 1.0).unwrap();
+        assert_eq!(pixel(&i, 3, -6), [0; 4]);
+        close(pixel(&i, 12, -6), [255, 0, 0, 255]);
+    }
+    // A damaged picture draws nothing.
+    let data = picture_font("sbix", &png[..40], [0, 0]);
+    let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+    assert!(font.color_art(1, 0, [0; 4]).unwrap().render(20.0, 0.0).is_none());
+}

@@ -6,7 +6,8 @@ use ttf_parser::colr::{self, Painter};
 impl Font<'_> {
     /// Imports COLRv0/v1 layers by shaped glyph ID. `foreground` is sRGB RGBA8 and
     /// resolves COLR's foreground-color references. Bitmap and SVG emoji are not COLR.
-    /// Unsupported clipping, compositing, and gradient geometry return explicit errors.
+    /// Unsupported clipping, compositing, and gradient geometry return explicit errors:
+    /// [`Self::color_art`] draws those glyphs, and bitmaps, to pixels.
     pub fn color_glyph_by_index(&self, id: u16, palette: u16, foreground: [u8; 4]) -> Result<ColorGlyph, ColorError> {
         let face = self.face();
         if !face.is_color_glyph(ttf_parser::GlyphId(id)) {

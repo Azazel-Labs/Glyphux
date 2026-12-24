@@ -2,6 +2,7 @@
 
 pub mod image;
 pub mod png;
+mod png_decode;
 pub mod shapedesc;
 pub mod svg;
 
@@ -9,3 +10,4 @@ pub mod svg;
 pub mod font;
 
 pub use image::{ImageFormat, save, save_bmp, save_fl32, save_png};
+pub use png_decode::{MAX_PNG_SIDE, decode_png};

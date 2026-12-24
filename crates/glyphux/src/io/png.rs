@@ -87,7 +87,7 @@ fn filter_rows(stride: usize, height: usize, bpp: usize, pixels: &[u8]) -> Vec<u
 }
 
 #[inline(always)]
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
+pub(super) fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let p = a as i16 + b as i16 - c as i16;
     let pa = (p - a as i16).abs();
     let pb = (p - b as i16).abs();
