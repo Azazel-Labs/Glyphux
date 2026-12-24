@@ -2,8 +2,7 @@
 
 There are two ways to draw them:
 
-- `Font::color_art` (`ShapingFont::color_art` for shaped text) reads any color glyph but SVG ones,
-  and `ColorArt::render` draws it to pixels at a size. Use it for text that needs every emoji of
+- `Font::color_art` (`ShapingFont::color_art` for shaped text) reads any color glyph, and `ColorArt::render` draws it to pixels at a size. Use it for text that needs every emoji of
   every font: see [any color glyph, as pixels](#any-color-glyph-as-pixels).
 - `ColorField` draws at any size and angle from one texture on the GPU, for artwork that fits it.
   The rest of this page is about it.
@@ -28,8 +27,16 @@ It reads:
   browsers.
 - PNG pictures in `sbix` (Apple Color Emoji) and `CBDT` (Noto Color Emoji before COLRv1), from the
   largest size the font has. They stay as sharp as that size.
+- Pictures in Apple's own `emjc` format, which some of its emoji fonts use in `sbix`. Apple does
+  not document it; this follows
+  [what others found](https://github.com/PoomSmart/EmojiFonts/blob/main/EMJC.md).
+- SVG glyphs: shapes, groups, `use`, strokes and dashes, linear and radial gradients, opacity, clip
+  paths, masks, blend modes, style sheets with plain selectors, and the font's palettes
+  (`var(--color0)`). They become the same layers as COLR's, so they are sharp at any size.
+  Patterns, filters, text, animation and pictures among shapes are left out.
 
-SVG glyphs, and `sbix` pictures that are not PNG, are not read. A glyph without artwork is a
+A glyph that is in a font more than one way is read as COLR first, then SVG, then a picture. One
+without artwork is a
 `ColorError::Unsupported`: draw its outline. `ColorArt::uses_foreground` tells whether an image
 depends on the text's color, so that others can be cached without it. `ColorArt::to_picture` keeps
 the artwork as a PNG of a size you choose, to save or send without its font.
@@ -130,7 +137,7 @@ outer coverage remain separate. The interpolation convention follows the
   contain every transformed outline control point. Nested outline clips, isolated
   compositing groups, sweep gradients and non-concentric/non-expanding radial
   gradients produce explicit errors, as do glyphs that are pictures: draw those with
-  `Font::color_art`. SVG color fonts are not supported.
+  `Font::color_art`, as well as SVG glyphs.
 - Uniform screen scaling and rotation. The GPU derives coverage from screen-space
   derivatives. Non-square instance rectangles and sizes below the compiled minimum
   return errors. The default minimum is 16 pixels across the normalized glyph domain,

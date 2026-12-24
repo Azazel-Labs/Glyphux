@@ -304,3 +304,129 @@ fn pictures_in_apples_format() {
     let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
     assert!(matches!(font.color_art(1, 0, [0; 4]), Err(ColorError::Unsupported(_))));
 }
+
+/// A font of 100 units an em whose glyph 1 is this SVG document.
+fn svg_font(document: &[u8]) -> Vec<u8> {
+    let mut head = vec![0; 54];
+    head[18..20].copy_from_slice(&100u16.to_be_bytes());
+    // One document, for glyphs 1 to 1, 14 bytes after its list starts.
+    let mut svg = words(&[0, 0, 10, 0, 0, 1, 1, 1, 0, 14, 0, document.len() as i32]);
+    svg.extend(document);
+    // One palette of one color: blue, green, red, alpha.
+    let mut palette = words(&[0, 1, 1, 1, 0, 14, 0]);
+    palette.extend([255, 0, 0, 255]);
+    sfnt(&[
+        (b"CPAL", palette),
+        (b"SVG ", svg),
+        (b"head", head),
+        (b"hhea", vec![0; 36]),
+        (b"maxp", vec![0, 0, 0x50, 0, 0, 2]),
+    ])
+}
+
+/// Glyph 1 with these elements in it, over the whole em with y from the top, 10 pixels a side.
+fn svg(inside: &str) -> Option<ColorImage> {
+    let document = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph1" transform="translate(0 -100)">{inside}</g>
+        <g id="glyph2"><path d="M0 0H100V-100H0Z" fill="lime"/></g></svg>"#
+    );
+    let data = svg_font(document.as_bytes());
+    let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+    assert!(font.has_color());
+    font.color_art(1, 0, [0, 255, 0, 255]).ok()?.render(10.0, 0.0)
+}
+
+#[test]
+fn svg_glyphs() {
+    // Each draws red on the left and blue on the right, or half of either.
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    let both = r##"<path d="M0 0H50V100H0Z" fill="red"/><path d="M50 0H100V100H50Z" fill="#00f"/>"##;
+    let cases = [
+        (both.to_string(), red, blue),
+        ("<rect width='50' height='100%' fill='rgb(255,0,0)'/><rect x='50%' width='50' height='100' fill='var(--color0, red)'/>".into(), red, blue),
+        // A stroke, by a style sheet, with a dash as long as the space.
+        ("<style>/* a */ .s{stroke:red;stroke-width:100px} #b{stroke:blue}</style>\
+          <g fill='none'><path class='s' d='M0 50h50'/><path class='s' id='b' stroke='lime' stroke-dasharray='50 1000' d='M50 50h200'/></g>".into(), red, blue),
+        // Used from elsewhere, moved and larger.
+        ("<defs><rect id='r' width='5' height='10'/></defs><g transform='scale(10)'><use href='#r' fill='red'/><use xlink:href='#r' x='5' fill='blue'/></g>".into(), red, blue),
+        // Two coats fade as one.
+        (format!("<g opacity='.5'><rect width='100' height='100'/>{both}</g>"), [128, 0, 0, 128], [0, 0, 128, 128]),
+        // Cut to the left half, by a shape and by how light a mask is.
+        (format!("<clipPath id='c'><rect width='50' height='100'/></clipPath><g clip-path='url(#c)'>{both}</g>"), red, [0; 4]),
+        (format!("<mask id='m'><rect width='100' height='100' fill='white'/><rect x='50' width='50' height='100'/></mask><g mask='url(#m)'>{both}</g>"), red, [0; 4]),
+        // The text's color.
+        ("<path d='M0 0H50V100H0Z' fill='red'/><path d='M50 0H100V100H50Z' fill='currentColor'/>".into(), red, [0, 255, 0, 255]),
+        // Two colors with nothing between them.
+        ("<linearGradient id='g'><stop offset='.5' stop-color='red'/><stop offset='.5' stop-color='blue'/></linearGradient>\
+          <rect width='100' height='100' fill='url(#g)'/>".into(), red, blue),
+    ];
+    for (inside, left, right) in cases {
+        let i = svg(&inside).expect(&inside);
+        for y in [-10, -5, -1] {
+            assert_eq!((pixel(&i, 1, y), pixel(&i, 8, y)), (left, right), "{inside}");
+        }
+    }
+    // A circle's middle and corner, from a radial gradient.
+    let i = svg(
+        "<radialGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient>\
+        <circle cx='50' cy='50' r='50' fill='url(#g)'/>",
+    )
+    .unwrap();
+    assert_eq!(pixel(&i, 0, -10)[3] / 128, 0);
+    close(pixel(&i, 0, -5), [23, 0, 222, 245]);
+    // Ten to the thirtieth copies, to draw or to measure for a clip path.
+    let copies: Vec<String> = (0..30)
+        .map(|i| format!("<g id='a{}'>{}</g>", i + 1, format!("<use href='#a{i}'/>").repeat(10)))
+        .collect();
+    let copies = format!("<defs><path id='a0' d='M0 0H9V9Z'/>{}</defs>", copies.concat());
+    assert!(svg(&format!("{copies}<use href='#a30'/>")).is_none());
+    let clip = "<clipPath id='c' clipPathUnits='objectBoundingBox'><rect width='1' height='1'/></clipPath>";
+    assert!(svg(&format!("{copies}{clip}<use href='#a30' clip-path='url(#c)'/>")).is_none());
+    // What draws nothing is no artwork, nor is what uses itself.
+    for nothing in [
+        "",
+        "<g id='a'><use href='#a'/></g>",
+        "<text>A</text>",
+        "<path d='M0 0H50V50Z' fill='none'/>",
+    ] {
+        assert!(svg(nothing).is_none(), "{nothing}");
+    }
+}
+
+#[test]
+fn svg_glyphs_that_are_packed_or_pictures() {
+    // Packed without making it smaller: one stored block, after a file name.
+    let text = b"<svg id='glyph1'><path d='M0 0H100V-100H0Z' fill='red'/></svg>";
+    let mut packed = b"\x1f\x8b\x08\x08\0\0\0\0\0\0a.svg\0\x01".to_vec();
+    packed.extend((text.len() as u16).to_le_bytes());
+    packed.extend((!(text.len() as u16)).to_le_bytes());
+    packed.extend(text);
+    packed.extend([0; 4]);
+    packed.extend((text.len() as u32).to_le_bytes());
+    // A picture over the whole em.
+    let png = encode_png(10, 10, 4, &[255, 0, 0, 255].repeat(100));
+    let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let base64: String = png
+        .chunks(3)
+        .flat_map(|c| {
+            let v = c.iter().chain(&[0, 0]).take(3).fold(0, |v, &b| v << 8 | usize::from(b));
+            (0..4).map(move |i| {
+                if i > c.len() {
+                    '='
+                } else {
+                    digits[v >> (18 - 6 * i) & 63] as char
+                }
+            })
+        })
+        .collect();
+    let picture = format!(
+        "<svg id='glyph1'><image y='-100' width='100' height='100' href='data:image/png;base64,{base64}'/></svg>"
+    );
+    for document in [&packed[..], picture.as_bytes()] {
+        let data = svg_font(document);
+        let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+        let i = font.color_art(1, 0, [0; 4]).unwrap().render(10.0, 0.0).unwrap();
+        assert_eq!((i.x, i.y, i.width, i.height), (0, -10, 10, 10));
+        assert!(i.rgba.chunks(4).all(|c| c == [255, 0, 0, 255]));
+    }
+}

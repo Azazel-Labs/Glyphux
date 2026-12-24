@@ -151,13 +151,13 @@ pub fn parse_transform(s: &str) -> Result<Affine, SvgError> {
     Ok(m)
 }
 
-struct Lexer<'a> {
+pub(crate) struct Lexer<'a> {
     s: &'a [u8],
     i: usize,
 }
 
 impl<'a> Lexer<'a> {
-    fn new(s: &'a str) -> Self {
+    pub fn new(s: &'a str) -> Self {
         Lexer { s: s.as_bytes(), i: 0 }
     }
     fn skip_ws(&mut self) {
@@ -176,7 +176,7 @@ impl<'a> Lexer<'a> {
         self.skip_ws();
         matches!(self.s.get(self.i), Some(c) if c.is_ascii_digit() || *c == b'-' || *c == b'+' || *c == b'.')
     }
-    fn number(&mut self) -> Option<f64> {
+    pub fn number(&mut self) -> Option<f64> {
         self.skip_ws();
         let start = self.i;
         let s = self.s;
@@ -247,6 +247,10 @@ struct PathBuilder {
     start: Vec2,
     pos: Vec2,
     xf: Affine,
+    /// For strokes: which contours were closed. The others stay open, and dots stay too.
+    closed: Option<Vec<bool>>,
+    /// Nothing is drawn since the last move.
+    moved: bool,
 }
 
 impl PathBuilder {
@@ -257,18 +261,21 @@ impl PathBuilder {
             start: Vec2::ZERO,
             pos: Vec2::ZERO,
             xf,
+            closed: None,
+            moved: false,
         }
     }
     fn t(&self, p: Vec2) -> Vec2 {
         self.xf.apply(p)
     }
     fn move_to(&mut self, p: Vec2) {
-        self.close();
+        self.finish(false);
         self.start = p;
         self.pos = p;
+        self.moved = true;
     }
     fn line_to(&mut self, p: Vec2) {
-        if p != self.pos {
+        if p != self.pos || self.closed.is_some() {
             self.cur.add_edge(Edge::line(self.t(self.pos), self.t(p)));
         }
         self.pos = p;
@@ -287,7 +294,17 @@ impl PathBuilder {
         }
         self.pos = p;
     }
-    fn close(&mut self) {
+    /// Ends the contour, `closed` by the path itself or not.
+    fn finish(&mut self, closed: bool) {
+        if std::mem::take(&mut self.moved) && closed && self.closed.is_some() && self.cur.edges.is_empty() {
+            self.line_to(self.pos);
+        }
+        if let Some(all) = self.closed.as_mut().filter(|_| !self.cur.edges.is_empty()) {
+            all.push(closed);
+            if !closed {
+                self.shape.add_contour(std::mem::take(&mut self.cur));
+            }
+        }
         if !self.cur.edges.is_empty() {
             if self.pos != self.start {
                 self.cur.add_edge(Edge::line(self.t(self.pos), self.t(self.start)));
@@ -382,8 +399,22 @@ pub fn parse_path_data(d: &str) -> Result<Shape, SvgError> {
     parse_path_data_with(d, Affine::IDENTITY)
 }
 
-fn parse_path_data_with(d: &str, xf: Affine) -> Result<Shape, SvgError> {
+pub(crate) fn parse_path_data_with(d: &str, xf: Affine) -> Result<Shape, SvgError> {
     let mut b = PathBuilder::new(xf);
+    read_path(d, &mut b)?;
+    Ok(b.shape)
+}
+
+/// Path data as lines to stroke: each contour, and whether the path closes it.
+#[cfg(feature = "font")]
+pub(crate) fn parse_lines(d: &str) -> Result<Vec<(Contour, bool)>, SvgError> {
+    let mut b = PathBuilder::new(Affine::IDENTITY);
+    b.closed = Some(Vec::new());
+    read_path(d, &mut b)?;
+    Ok(b.shape.contours.into_iter().zip(b.closed.unwrap_or_default()).collect())
+}
+
+fn read_path(d: &str, b: &mut PathBuilder) -> Result<(), SvgError> {
     let mut lx = Lexer::new(d);
     let mut cmd = 0u8;
     let mut last_ctrl: Option<Vec2> = None; // for S/T reflection
@@ -497,7 +528,7 @@ fn parse_path_data_with(d: &str, xf: Affine) -> Result<Shape, SvgError> {
                 b.arc_to(rx, ry, rot, large, sweep, p);
             }
             b'Z' => {
-                b.close();
+                b.finish(true);
                 // A command letter must follow.
                 if lx.at_number() {
                     return Err(bad(cmd));
@@ -508,8 +539,8 @@ fn parse_path_data_with(d: &str, xf: Affine) -> Result<Shape, SvgError> {
         last_kind = kind;
         last_ctrl = ctrl;
     }
-    b.close();
-    Ok(b.shape)
+    b.finish(false);
+    Ok(())
 }
 
 /// Options for loading SVG documents.
@@ -533,11 +564,17 @@ pub struct SvgShape {
     pub view_box: Option<[f64; 4]>,
 }
 
-struct Element<'a> {
-    name: &'a str,
-    attrs: Vec<(&'a str, Cow<'a, str>)>,
-    self_closing: bool,
-    closing: bool,
+/// A tag, with its attributes as written.
+pub(crate) struct Tag<'a> {
+    pub name: &'a str,
+    pub attributes: &'a str,
+    pub self_closing: bool,
+    pub closing: bool,
+}
+
+pub(crate) struct Element<'a> {
+    pub name: &'a str,
+    pub attrs: Vec<(&'a str, Cow<'a, str>)>,
 }
 
 /// Decodes XML's predefined and numeric character references in one pass; values without
@@ -582,7 +619,7 @@ fn decode_entities(s: &str) -> Cow<'_, str> {
 }
 
 /// Iterates over XML tags (ignores comments, processing instructions, CDATA, doctype).
-fn tags(doc: &str) -> Vec<Element<'_>> {
+pub(crate) fn tags(doc: &str) -> Vec<Tag<'_>> {
     let mut out = Vec::new();
     let b = doc.as_bytes();
     let mut i = 0;
@@ -625,51 +662,9 @@ fn tags(doc: &str) -> Vec<Element<'_>> {
         let name_end = inner.find(|c: char| c.is_whitespace()).unwrap_or(inner.len());
         let name = &inner[..name_end];
         let name = name.rsplit(':').next().unwrap_or(name);
-        let mut attrs = Vec::new();
-        let ab = inner.as_bytes();
-        let mut k = name_end;
-        loop {
-            while k < ab.len() && ab[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k >= ab.len() {
-                break;
-            }
-            let ks = k;
-            while k < ab.len() && ab[k] != b'=' && !ab[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            let key = &inner[ks..k];
-            while k < ab.len() && ab[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k >= ab.len() || ab[k] != b'=' {
-                continue;
-            }
-            k += 1;
-            while k < ab.len() && ab[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k >= ab.len() {
-                break;
-            }
-            let q = ab[k];
-            if q == b'"' || q == b'\'' {
-                let vs = k + 1;
-                let ve = inner[vs..].find(q as char).map_or(inner.len(), |e| vs + e);
-                attrs.push((key, decode_entities(&inner[vs..ve])));
-                k = ve + 1;
-            } else {
-                let vs = k;
-                while k < ab.len() && !ab[k].is_ascii_whitespace() {
-                    k += 1;
-                }
-                attrs.push((key, decode_entities(&inner[vs..k])));
-            }
-        }
-        out.push(Element {
+        out.push(Tag {
             name,
-            attrs,
+            attributes: &inner[name_end..],
             self_closing,
             closing,
         });
@@ -677,7 +672,62 @@ fn tags(doc: &str) -> Vec<Element<'_>> {
     out
 }
 
-fn attr<'a>(e: &'a Element<'_>, key: &str) -> Option<&'a str> {
+impl<'a> Tag<'a> {
+    pub fn element(&self) -> Element<'a> {
+        Element {
+            name: self.name,
+            attrs: attributes(self.attributes),
+        }
+    }
+}
+
+fn attributes(text: &str) -> Vec<(&str, Cow<'_, str>)> {
+    let mut attrs = Vec::new();
+    let ab = text.as_bytes();
+    let mut k = 0;
+    loop {
+        while k < ab.len() && ab[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k >= ab.len() {
+            break;
+        }
+        let ks = k;
+        while k < ab.len() && ab[k] != b'=' && !ab[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        let key = &text[ks..k];
+        while k < ab.len() && ab[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k >= ab.len() || ab[k] != b'=' {
+            continue;
+        }
+        k += 1;
+        while k < ab.len() && ab[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k >= ab.len() {
+            break;
+        }
+        let q = ab[k];
+        if q == b'"' || q == b'\'' {
+            let vs = k + 1;
+            let ve = text[vs..].find(q as char).map_or(text.len(), |e| vs + e);
+            attrs.push((key, decode_entities(&text[vs..ve])));
+            k = ve + 1;
+        } else {
+            let vs = k;
+            while k < ab.len() && !ab[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            attrs.push((key, decode_entities(&text[vs..k])));
+        }
+    }
+    attrs
+}
+
+pub(crate) fn attr<'a>(e: &'a Element<'_>, key: &str) -> Option<&'a str> {
     e.attrs.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_ref())
 }
 
@@ -695,7 +745,7 @@ fn prop(e: &Element<'_>, key: &str) -> Option<String> {
     attr(e, key).map(|s| s.trim().to_string())
 }
 
-fn num_attr(e: &Element<'_>, key: &str) -> f64 {
+pub(crate) fn num_attr(e: &Element<'_>, key: &str) -> f64 {
     attr(e, key)
         .map(|s| s.trim().trim_end_matches("px"))
         .and_then(|s| s.parse::<f64>().ok())
@@ -712,6 +762,65 @@ fn ellipse_path(cx: f64, cy: f64, rx: f64, ry: f64) -> String {
         cx + rx,
         cy
     )
+}
+
+/// A shape element's outline as path data.
+pub(crate) fn path_data(e: &Element<'_>) -> Option<String> {
+    match e.name {
+        "path" => attr(e, "d").map(ToString::to_string),
+        "rect" => {
+            let (x, y, w, h) = (
+                num_attr(e, "x"),
+                num_attr(e, "y"),
+                num_attr(e, "width"),
+                num_attr(e, "height"),
+            );
+            if w > 0.0 && h > 0.0 {
+                let mut rx = num_attr(e, "rx");
+                let mut ry = num_attr(e, "ry");
+                if attr(e, "rx").is_none() {
+                    rx = ry;
+                }
+                if attr(e, "ry").is_none() {
+                    ry = rx;
+                }
+                let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
+                if rx > 0.0 && ry > 0.0 {
+                    Some(format!(
+                        "M{} {}H{}A{rx} {ry} 0 0 1 {} {}V{}A{rx} {ry} 0 0 1 {} {}H{}A{rx} {ry} 0 0 1 {} {}V{}A{rx} {ry} 0 0 1 {} {}Z",
+                        x + rx,
+                        y,
+                        x + w - rx,
+                        x + w,
+                        y + ry,
+                        y + h - ry,
+                        x + w - rx,
+                        y + h,
+                        x + rx,
+                        x,
+                        y + h - ry,
+                        y + ry,
+                        x + rx,
+                        y
+                    ))
+                } else {
+                    Some(format!("M{x} {y}H{}V{}H{x}Z", x + w, y + h))
+                }
+            } else {
+                None
+            }
+        }
+        "circle" => {
+            let r = num_attr(e, "r");
+            (r > 0.0).then(|| ellipse_path(num_attr(e, "cx"), num_attr(e, "cy"), r, r))
+        }
+        "ellipse" => {
+            let (rx, ry) = (num_attr(e, "rx"), num_attr(e, "ry"));
+            (rx > 0.0 && ry > 0.0).then(|| ellipse_path(num_attr(e, "cx"), num_attr(e, "cy"), rx, ry))
+        }
+        "polygon" | "polyline" => attr(e, "points").map(|p| format!("M{p}Z")),
+        _ => None,
+    }
 }
 
 /// What an element inherits from its ancestors.
@@ -736,14 +845,15 @@ pub fn load_svg(doc: &str, selection: SvgPathSelection) -> Result<SvgShape, SvgE
     };
     let mut view_box = None;
     let mut parts: Vec<Shape> = Vec::new();
-    for e in tags(doc) {
-        if e.closing {
-            if let Some(pos) = stack.iter().rposition(|(n, _)| *n == e.name) {
+    for tag in tags(doc) {
+        if tag.closing {
+            if let Some(pos) = stack.iter().rposition(|(n, _)| *n == tag.name) {
                 cur = stack[pos].1;
                 stack.truncate(pos);
             }
             continue;
         }
+        let e = tag.element();
         let local = match attr(&e, "transform") {
             Some(t) => cur.xf.mul(&parse_transform(t)?),
             None => cur.xf,
@@ -774,59 +884,7 @@ pub fn load_svg(doc: &str, selection: SvgPathSelection) -> Result<SvgShape, SvgE
                 }
                 None
             }
-            "path" => attr(&e, "d").map(ToString::to_string),
-            "rect" => {
-                let (x, y, w, h) = (
-                    num_attr(&e, "x"),
-                    num_attr(&e, "y"),
-                    num_attr(&e, "width"),
-                    num_attr(&e, "height"),
-                );
-                if w > 0.0 && h > 0.0 {
-                    let mut rx = num_attr(&e, "rx");
-                    let mut ry = num_attr(&e, "ry");
-                    if attr(&e, "rx").is_none() {
-                        rx = ry;
-                    }
-                    if attr(&e, "ry").is_none() {
-                        ry = rx;
-                    }
-                    let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
-                    if rx > 0.0 && ry > 0.0 {
-                        Some(format!(
-                            "M{} {}H{}A{rx} {ry} 0 0 1 {} {}V{}A{rx} {ry} 0 0 1 {} {}H{}A{rx} {ry} 0 0 1 {} {}V{}A{rx} {ry} 0 0 1 {} {}Z",
-                            x + rx,
-                            y,
-                            x + w - rx,
-                            x + w,
-                            y + ry,
-                            y + h - ry,
-                            x + w - rx,
-                            y + h,
-                            x + rx,
-                            x,
-                            y + h - ry,
-                            y + ry,
-                            x + rx,
-                            y
-                        ))
-                    } else {
-                        Some(format!("M{x} {y}H{}V{}H{x}Z", x + w, y + h))
-                    }
-                } else {
-                    None
-                }
-            }
-            "circle" => {
-                let r = num_attr(&e, "r");
-                (r > 0.0).then(|| ellipse_path(num_attr(&e, "cx"), num_attr(&e, "cy"), r, r))
-            }
-            "ellipse" => {
-                let (rx, ry) = (num_attr(&e, "rx"), num_attr(&e, "ry"));
-                (rx > 0.0 && ry > 0.0).then(|| ellipse_path(num_attr(&e, "cx"), num_attr(&e, "cy"), rx, ry))
-            }
-            "polygon" | "polyline" => attr(&e, "points").map(|p| format!("M{p}Z")),
-            _ => None,
+            _ => path_data(&e),
         };
         if let Some(d) = path_data {
             if !is_hidden && !no_fill {
@@ -837,7 +895,7 @@ pub fn load_svg(doc: &str, selection: SvgPathSelection) -> Result<SvgShape, SvgE
                 parts.push(s);
             }
         }
-        if !e.self_closing
+        if !tag.self_closing
             && !matches!(
                 e.name,
                 "path" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "line"
@@ -852,7 +910,7 @@ pub fn load_svg(doc: &str, selection: SvgPathSelection) -> Result<SvgShape, SvgE
                 // still wanted.
                 no_fill: no_fill && e.name != "svg",
             };
-        } else if !e.self_closing {
+        } else if !tag.self_closing {
             // Elements like <path ...></path>: push so the closing tag restores state correctly.
             stack.push((e.name, cur));
         }

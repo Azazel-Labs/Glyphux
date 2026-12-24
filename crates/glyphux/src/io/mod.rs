@@ -6,7 +6,7 @@ pub mod image;
 #[cfg(feature = "font")]
 mod lzfse;
 pub mod png;
-mod png_decode;
+pub(crate) mod png_decode;
 pub mod shapedesc;
 pub mod svg;
 

@@ -53,7 +53,7 @@ these baked buffers later.
 Each `--text` value must shape to one supported glyph; sequences are allowed.
 Duplicate glyph IDs are baked once. `--allglyphs` selects COLR artwork only.
 Unsupported paints and recipe overflow produce errors instead of missing artwork.
-Bitmap-only and SVG color fonts are unsupported. If a glyph exceeds a page or
+Color fonts with only pictures or SVG glyphs are unsupported. If a glyph exceeds a page or
 page count, increase the corresponding limit. The baker preserves tile gutters.
 
 Foreground colors resolve COLR foreground references. Six hex digits mean opaque

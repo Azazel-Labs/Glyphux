@@ -229,7 +229,7 @@ const DIST_BASE: [u16; 30] = [
 ];
 
 /// Decompresses a raw deflate stream of exactly `size` bytes; what comes after them is left.
-fn inflate(data: &[u8], size: usize) -> Option<Vec<u8>> {
+pub(crate) fn inflate(data: &[u8], size: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(size);
     let mut b = Bits {
         data,

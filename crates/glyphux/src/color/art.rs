@@ -14,6 +14,7 @@ use ttf_parser::colr::{self, CompositeMode, Painter};
 
 mod render;
 mod sbix;
+mod svg;
 
 /// A glyph's artwork, in em with the origin on the baseline and y up.
 #[derive(Clone, Debug)]
@@ -143,14 +144,13 @@ impl ColorPicture {
 }
 
 impl Font<'_> {
-    /// Whether the font draws glyphs in color, by shapes or pictures. (It may not for every glyph;
-    /// SVG glyphs are not supported and do not count.)
+    /// Whether the font draws glyphs in color, by shapes or pictures. (It may not for every glyph.)
     pub fn has_color(&self) -> bool {
         let t = self.face().tables();
-        t.colr.is_some() || t.sbix.is_some() || t.cbdt.is_some()
+        t.colr.is_some() || t.svg.is_some() || t.sbix.is_some() || t.cbdt.is_some()
     }
 
-    /// A glyph's color artwork by shaped glyph id: its COLR shapes, else its largest picture.
+    /// A glyph's color artwork by shaped glyph id: its COLR or SVG shapes, else its largest picture.
     /// `palette` picks among the font's color sets (0 when it says nothing) and `foreground` is
     /// the text's sRGB color, for the few glyphs that use it. A glyph without color artwork is a
     /// [`ColorError::Unsupported`]: draw its outline.
@@ -164,6 +164,9 @@ impl Font<'_> {
             let other = self.color_shapes(id, palette, [!r, !g, !b, a])?;
             shapes.uses_foreground = !shapes.fills().eq(other.fills());
             return Ok(ColorArt::Shapes(shapes));
+        }
+        if let Some(art) = svg::art(self, id, palette, foreground) {
+            return Ok(art);
         }
         // Bitmaps that are not PNG are black and white, for small sizes: not artwork.
         let image = face
@@ -194,9 +197,7 @@ impl Font<'_> {
             transform: Affine([em, 0.0, 0.0, 0.0, em, 0.0]),
             transforms: Vec::new(),
             pending: None,
-            clips: Vec::new(),
-            bounds: None,
-            steps: Vec::new(),
+            drawn: Drawn::default(),
             error: None,
         };
         let [r, g, b, a] = foreground;
@@ -206,17 +207,7 @@ impl Font<'_> {
             return Err(error);
         }
         done.ok_or(ColorError::Invalid("malformed COLR paint graph"))?;
-        let [l, b, r, t] = reader.bounds.unwrap_or_default();
-        Ok(ColorShapes {
-            steps: reader.steps,
-            bounds: Bounds {
-                left: l,
-                bottom: b,
-                right: r,
-                top: t,
-            },
-            uses_foreground: false,
-        })
+        Ok(reader.drawn.shapes(false))
     }
 }
 
@@ -240,11 +231,61 @@ struct Reader<'f, 'a> {
     transforms: Vec<Affine>,
     /// An outline waiting to be a clip.
     pending: Option<Shape>,
+    drawn: Drawn,
+    error: Option<ColorError>,
+}
+
+/// Steps so far, and the box they draw in.
+#[derive(Default)]
+struct Drawn {
+    steps: Vec<ArtStep>,
     /// What each clip and those around it let through at most, innermost last.
     clips: Vec<Rect>,
     bounds: Option<Rect>,
-    steps: Vec<ArtStep>,
-    error: Option<ColorError>,
+}
+
+impl Drawn {
+    fn clip(&mut self, shape: Shape) {
+        let b = shape.bounds();
+        // An empty shape's bounds are inside out, so nothing shows through it.
+        let o = self.clips.last().unwrap_or(&[f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
+        let rect = [b.left.max(o[0]), b.bottom.max(o[1]), b.right.min(o[2]), b.top.min(o[3])];
+        self.clips.push(rect);
+        self.steps.push(ArtStep::PushClip(shape));
+    }
+
+    fn pop_clip(&mut self) {
+        self.clips.pop();
+        self.steps.push(ArtStep::PopClip);
+    }
+
+    /// Paints what the clips let through, of which there must be one.
+    fn fill(&mut self, paint: ArtPaint) -> Result<(), ColorError> {
+        let r = self
+            .clips
+            .last()
+            .ok_or(ColorError::Invalid("paint without an outline"))?;
+        if r[0] < r[2] && r[1] < r[3] {
+            let b = self.bounds.unwrap_or(*r);
+            self.bounds = Some([b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])]);
+            self.steps.push(ArtStep::Fill(paint));
+        }
+        Ok(())
+    }
+
+    fn shapes(self, uses_foreground: bool) -> ColorShapes {
+        let [left, bottom, right, top] = self.bounds.unwrap_or_default();
+        ColorShapes {
+            steps: self.steps,
+            bounds: Bounds {
+                left,
+                bottom,
+                right,
+                top,
+            },
+            uses_foreground,
+        }
+    }
 }
 
 fn color(c: ttf_parser::RgbaColor) -> [f32; 4] {
@@ -274,15 +315,6 @@ fn line(stops: impl Iterator<Item = colr::ColorStop>, extend: colr::GradientExte
 }
 
 impl Reader<'_, '_> {
-    fn clip(&mut self, shape: Shape) {
-        let b = shape.bounds();
-        // An empty shape's bounds are inside out, so nothing shows through it.
-        let o = self.clips.last().unwrap_or(&[f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
-        let rect = [b.left.max(o[0]), b.bottom.max(o[1]), b.right.min(o[2]), b.top.min(o[3])];
-        self.clips.push(rect);
-        self.steps.push(ArtStep::PushClip(shape));
-    }
-
     /// The paint in em, or `None` for one that draws nothing.
     fn read(&self, paint: colr::Paint<'_>) -> Option<ArtPaint> {
         let coords = self.font.face().variation_coordinates();
@@ -347,17 +379,11 @@ impl<'a> Painter<'a> for Reader<'_, 'a> {
         let own = self.pending.take();
         let clipped = own.is_some();
         if let Some(shape) = own {
-            self.clip(shape);
+            self.drawn.clip(shape);
         }
         if let Some(paint) = self.read(paint) {
-            match self.clips.last() {
-                Some(r) if r[0] < r[2] && r[1] < r[3] => {
-                    let b = self.bounds.unwrap_or(*r);
-                    self.bounds = Some([b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])]);
-                    self.steps.push(ArtStep::Fill(paint));
-                }
-                Some(_) => {}
-                None => self.error = Some(ColorError::Invalid("paint without an outline")),
+            if let Err(e) = self.drawn.fill(paint) {
+                self.error = Some(e);
             }
         }
         if clipped {
@@ -367,7 +393,7 @@ impl<'a> Painter<'a> for Reader<'_, 'a> {
 
     fn push_clip(&mut self) {
         match self.pending.take() {
-            Some(shape) => self.clip(shape),
+            Some(shape) => self.drawn.clip(shape),
             None => self.error = Some(ColorError::Invalid("clip without outline")),
         }
     }
@@ -386,20 +412,19 @@ impl<'a> Painter<'a> for Reader<'_, 'a> {
         }
         let mut shape = Shape::new();
         shape.add_contour(contour);
-        self.clip(shape);
+        self.drawn.clip(shape);
     }
 
     fn pop_clip(&mut self) {
-        self.clips.pop();
-        self.steps.push(ArtStep::PopClip);
+        self.drawn.pop_clip();
     }
 
     fn push_layer(&mut self, mode: CompositeMode) {
-        self.steps.push(ArtStep::PushGroup(mode));
+        self.drawn.steps.push(ArtStep::PushGroup(mode));
     }
 
     fn pop_layer(&mut self) {
-        self.steps.push(ArtStep::PopGroup);
+        self.drawn.steps.push(ArtStep::PopGroup);
     }
 
     fn push_transform(&mut self, t: ttf_parser::Transform) {
