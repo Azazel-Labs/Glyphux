@@ -1,6 +1,10 @@
 //! Input (shape description, SVG, fonts) and output (PNG, BMP, FL32, raw, text) formats.
 
+#[cfg(feature = "font")]
+pub(crate) mod emjc;
 pub mod image;
+#[cfg(feature = "font")]
+mod lzfse;
 pub mod png;
 mod png_decode;
 pub mod shapedesc;

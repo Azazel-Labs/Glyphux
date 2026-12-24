@@ -21,6 +21,10 @@ gpu = ["dep:bytemuck"]
 ttf-parser = { version = "0.25", optional = true, default-features = false, features = ["std", "variable-fonts", "gvar-alloc", "opentype-layout"] }
 bytemuck = { workspace = true, optional = true }
 
+# Writes what the reader of Apple's compression is tested on.
+[dev-dependencies]
+lzfse_rust = "0.2.1"
+
 [[bench]]
 name = "glyphs"
 harness = false

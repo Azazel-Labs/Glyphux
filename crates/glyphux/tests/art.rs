@@ -220,7 +220,7 @@ fn picture_font(table: &str, png: &[u8], at: [i8; 2]) -> Vec<u8> {
         // One strike, 12 bytes in: its size, where the three glyphs' data starts, and the data.
         let mut sbix = words(&[1, 1, 0, 1, 0, 12, 20, 72, 0, 16, 0, 16, 0, 24 + len]);
         sbix.extend(words(&[i32::from(at[0]), i32::from(at[1])]));
-        sbix.extend(b"png ");
+        sbix.extend(if png.starts_with(b"emj1") { b"emjc" } else { b"png " });
         sbix.extend(png);
         let mut tables = base(vec![]);
         tables.push((b"sbix", sbix));
@@ -274,4 +274,33 @@ fn pictures() {
     let data = picture_font("sbix", &png[..40], [0, 0]);
     let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
     assert!(font.color_art(1, 0, [0; 4]).unwrap().render(20.0, 0.0).is_none());
+}
+
+#[test]
+fn pictures_in_apples_format() {
+    // Red over blue, 20 by 10. Each color is its middle, red less blue, and green less the middle
+    // of those; each number is doubled, with 1 for a minus, and its whole 128s come at the end.
+    let colors = [[64, 255, -127], [64, -254, -127]];
+    let alpha = [255u8, 128].map(|a| [a; 100]).concat();
+    let numbers: Vec<i32> = colors.iter().flat_map(|c| c.repeat(100)).collect();
+    let small = numbers.iter().map(|n| (n.abs() % 128 * 2 + i32::from(*n < 0)) as u8);
+    // The second of every three numbers is one 128 more: skip one, then two at a time.
+    let large = (0..200).map(|i| if i == 0 { 1 << 2 | 1 } else { 2 << 2 | 1 });
+    let raw: Vec<u8> = alpha.into_iter().chain([0; 10]).chain(small).chain(large).collect();
+    let mut picture = b"emj1\0\0\x01\xA1\x14\0\x0A\0\xC8\0\0\0bvx-".to_vec();
+    picture.extend((raw.len() as u32).to_le_bytes());
+    picture.extend(raw);
+    picture.extend(b"bvx$");
+
+    let data = picture_font("sbix", &picture, [2, -4]);
+    let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+    let i = font.color_art(1, 0, [0; 4]).unwrap().render(20.0, 0.0).unwrap();
+    assert_eq!((i.x, i.y, i.width, i.height), (2, -6, 20, 10));
+    assert_eq!(pixel(&i, 2, -6), [255, 0, 0, 255]);
+    assert_eq!(pixel(&i, 21, -2), [255, 0, 0, 255]);
+    close(pixel(&i, 21, 3), [0, 0, 127, 128]);
+    // A damaged one is no artwork: the outline stands in.
+    let data = picture_font("sbix", &picture[..300], [0, 0]);
+    let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+    assert!(matches!(font.color_art(1, 0, [0; 4]), Err(ColorError::Unsupported(_))));
 }

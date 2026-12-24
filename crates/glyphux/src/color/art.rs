@@ -13,6 +13,7 @@ use crate::{Bounds, Contour, Edge, Segment, Shape, Vec2};
 use ttf_parser::colr::{self, CompositeMode, Painter};
 
 mod render;
+mod sbix;
 
 /// A glyph's artwork, in em with the origin on the baseline and y up.
 #[derive(Clone, Debug)]
@@ -167,8 +168,12 @@ impl Font<'_> {
         // Bitmaps that are not PNG are black and white, for small sizes: not artwork.
         let image = face
             .glyph_raster_image(glyph, u16::MAX)
-            .filter(|i| i.format == ttf_parser::RasterImageFormat::PNG && i.pixels_per_em > 0)
-            .ok_or(ColorError::Unsupported("glyph has no color artwork"))?;
+            .filter(|i| i.format == ttf_parser::RasterImageFormat::PNG && i.pixels_per_em > 0);
+        let Some(image) = image else {
+            return sbix::picture(face, id)
+                .map(ColorArt::Picture)
+                .ok_or(ColorError::Unsupported("glyph has no color artwork"));
+        };
         let ppem = f64::from(image.pixels_per_em);
         Ok(ColorArt::Picture(ColorPicture {
             png: image.data.to_vec(),
