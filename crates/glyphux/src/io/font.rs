@@ -125,10 +125,8 @@ impl<'a> Font<'a> {
             .underline_metrics()
             // The `post` table stores the top of the underline; report its center (as FreeType does).
             .map_or((0.0, 0.0), |m| {
-                (
-                    m.position as f64 - 0.5 * m.thickness as f64,
-                    m.thickness as f64,
-                )
+                let thickness = m.thickness as f64;
+                (m.position as f64 - 0.5 * thickness, thickness)
             });
         FontMetrics {
             em_size: f.units_per_em() as f64 * s,
