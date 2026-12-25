@@ -365,6 +365,7 @@ impl GlyphuxLabel3D {
                         vertical_align: glyphux_wgpu::glyphux_gpu::paragraph::VerticalAlign::default(),
                         edges: [0.0; 2],
                         spaces: SpaceHandling::Hang,
+                        nowrap: false,
                         line_height: None,
                         line_box: None,
                     }];

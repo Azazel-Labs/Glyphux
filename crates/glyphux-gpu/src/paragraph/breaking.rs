@@ -8,9 +8,12 @@ use unicode_linebreak::{BreakOpportunity, linebreaks};
 /// expand tabs, or disable wrapping; use `ParagraphStyle::wrap` for the latter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SpaceHandling {
-    /// Trailing Unicode whitespace hangs outside the line width (the original behavior).
+    /// Trailing Unicode whitespace hangs outside the line width (the original behavior). No-break spaces don't.
     #[default]
     Hang,
+    /// Trailing whitespace hangs as in [`Hang`](Self::Hang) where a line wraps, but at a forced break and at the
+    /// end of the text it's in the line's width as far as it fits, and only the rest hangs (CSS `pre-wrap`).
+    HangAtWraps,
     /// Keep trailing whitespace in the line width, with normal Unicode break opportunities.
     Preserve,
     /// Keep whitespace widths and add a break after each space, tab and other Unicode Zs
@@ -41,7 +44,7 @@ impl<'a> SpacePolicy<'a> {
         let mut end = range.end;
         for (i, c) in text[range.clone()].char_indices().rev() {
             let i = range.start + i;
-            if !c.is_whitespace() || self.at(i) != SpaceHandling::Hang {
+            if !hangs(c) || !self.at(i).lets_hang() {
                 break;
             }
             end = i;
@@ -52,6 +55,39 @@ impl<'a> SpacePolicy<'a> {
         advance[self.trailing_start(text, range.clone())..range.end]
             .iter()
             .sum()
+    }
+    /// How much of line `range`, `pen` wide with everything on it, hangs past its end in a line of `room`. `forced`
+    /// says that a line break or the end of the text ends it.
+    pub(super) fn hanging_from(
+        self,
+        text: &str,
+        advance: &[f32],
+        range: Range<usize>,
+        pen: f32,
+        room: f32,
+        forced: bool,
+    ) -> f32 {
+        let from = self.trailing_start(text, range.clone());
+        let tail = text[from..range.end].char_indices().map(|(i, _)| from + i);
+        let (mut always, mut past) = (0.0f32, 0.0f32);
+        for i in tail {
+            let to = if forced && self.at(i) == SpaceHandling::HangAtWraps {
+                &mut past
+            } else {
+                &mut always
+            };
+            *to += advance[i];
+        }
+        always + past.min((pen - always - room).max(0.0))
+    }
+    /// Whether a line may break before byte `o`: not in a [`Span::nowrap`], nor between two. After a space it's up to
+    /// the space's own span.
+    fn wraps_before(self, text: &str, o: usize) -> bool {
+        let Some(before) = text[..o].chars().next_back() else {
+            return true;
+        };
+        let nowrap = |byte: usize| self.spans[span_at(self.spans, self.offset + byte)].nowrap;
+        !nowrap(o - before.len_utf8()) || (!separator(before) && o < text.len() && !nowrap(o))
     }
     fn breaks<'b>(self, text: &'b str) -> impl Iterator<Item = (usize, BreakOpportunity)> + 'b
     where
@@ -67,7 +103,8 @@ impl<'a> SpacePolicy<'a> {
                 (separator(c) && self.at(i) == SpaceHandling::BreakSpaces).then_some(i + c.len_utf8())
             })
             .peekable();
-        std::iter::from_fn(move || match (unicode.peek().copied(), spaces.peek().copied()) {
+        let nowrap = self.spans.iter().any(|s| s.nowrap);
+        let merged = std::iter::from_fn(move || match (unicode.peek().copied(), spaces.peek().copied()) {
             (Some((u, kind)), Some(s)) if u <= s => {
                 unicode.next();
                 if u == s {
@@ -81,8 +118,23 @@ impl<'a> SpacePolicy<'a> {
             }
             (Some(_), None) => unicode.next(),
             (None, None) => None,
+        });
+        merged.filter(move |&(o, kind)| {
+            !nowrap || kind == BreakOpportunity::Mandatory || o == text.len() || self.wraps_before(text, o)
         })
     }
+}
+
+impl SpaceHandling {
+    /// Whether spaces at the end of a line that wraps hang.
+    fn lets_hang(self) -> bool {
+        matches!(self, Self::Hang | Self::HangAtWraps)
+    }
+}
+
+/// Whether `c` is white space that may hang: not a no-break space, which is there to be seen.
+pub(super) fn hangs(c: char) -> bool {
+    c.is_whitespace() && c != '\u{a0}'
 }
 
 // CSS Text 3: document spaces/tabs and other Zs separators, excluding no-break space.
@@ -109,6 +161,7 @@ pub(super) fn break_lines(
     let mut line_start = 0;
     let mut line_width = 0.0f32;
     let mut prev = 0;
+    let nowrap = spaces.spans.iter().any(|s| s.nowrap);
     let seg_width = |r: Range<usize>| -> f32 { advance[r].iter().sum() };
     let breaks = (!unbroken).then(|| spaces.breaks(t)).into_iter().flatten();
     for (bo, kind) in breaks {
@@ -118,16 +171,26 @@ pub(super) fn break_lines(
         if words == BreakWords::Anywhere && line_width + visible > width {
             // Fill the line, breaking between clusters where it runs out; spaces at its end hang.
             let mut x = line_width;
+            // Where the last cluster on the line starts, if it isn't the line's first.
+            let mut last = None;
             for (o, c) in t[seg.clone()].char_indices() {
                 let o = seg.start + o;
+                let space = hangs(c);
                 if x + advance[o] > width
                     && x > 0.0
                     && advance[o] > 0.0
-                    && (!c.is_whitespace() || spaces.at(o) == SpaceHandling::BreakSpaces)
+                    && !(space && spaces.at(o).lets_hang())
+                    && (!nowrap || spaces.wraps_before(t, o))
                 {
-                    lines.push(line_start..o);
-                    line_start = o;
-                    x = 0.0;
+                    // A word takes its last letter along to the next line rather than leave a space first there.
+                    let at = last.filter(|_| space).unwrap_or(o);
+                    lines.push(line_start..at);
+                    line_start = at;
+                    x = seg_width(at..o);
+                    last = None;
+                }
+                if advance[o] > 0.0 {
+                    last = (o > line_start && !space).then_some(o);
                 }
                 x += advance[o];
             }
@@ -149,9 +212,13 @@ pub(super) fn break_lines(
             // A word wider than the line: break between its clusters.
             let mut x = 0.0;
             let mut cut = seg.start;
-            for (o, _) in t[seg.clone()].char_indices() {
+            for (o, c) in t[seg.clone()].char_indices() {
                 let o = seg.start + o;
-                if x + advance[o] > width && o > cut {
+                if x + advance[o] > width
+                    && o > cut
+                    && !(hangs(c) && spaces.at(o).lets_hang())
+                    && (!nowrap || spaces.wraps_before(t, o))
+                {
                     lines.push(line_start..o);
                     line_start = o;
                     cut = o;
@@ -178,7 +245,8 @@ pub(super) fn break_lines(
 /// Width up to the first allowed break, used to find room beside exclusion bands.
 pub(super) fn first_word(t: &str, advance: &[f32], start: usize, words: BreakWords, spaces: SpacePolicy<'_>) -> f32 {
     let rest = &t[start..];
-    let end = if words == BreakWords::Anywhere {
+    let nowrap = spaces.spans.iter().any(|s| s.nowrap);
+    let end = if words == BreakWords::Anywhere && !nowrap {
         rest.char_indices().nth(1).map_or(rest.len(), |(i, _)| i)
     } else {
         spaces
@@ -293,6 +361,65 @@ mod tests {
             &mut ranges,
         );
         assert_eq!(ranges, [0..1, 1..4]);
+    }
+
+    #[test]
+    fn spaces_hang_past_a_forced_break_only_as_far_as_they_stick_out() {
+        let text = "a   ";
+        let hang = |spaces, room, forced| {
+            let spans = spans(text, spaces);
+            SpacePolicy::new(&spans, 0).hanging_from(text, &advances(text), 0..4, 4.0, room, forced)
+        };
+        assert_eq!(hang(SpaceHandling::Hang, 10.0, true), 3.0);
+        assert_eq!(hang(SpaceHandling::HangAtWraps, 10.0, true), 0.0);
+        assert_eq!(hang(SpaceHandling::HangAtWraps, 2.0, true), 2.0);
+        assert_eq!(hang(SpaceHandling::HangAtWraps, 0.0, true), 3.0);
+        assert_eq!(hang(SpaceHandling::HangAtWraps, 10.0, false), 3.0);
+        // A no-break space is part of the line.
+        assert_eq!(
+            SpacePolicy::new(&spans("a\u{a0}", SpaceHandling::Hang), 0).trailing_start("a\u{a0}", 0..3),
+            3
+        );
+    }
+
+    #[test]
+    fn a_long_word_keeps_the_spaces_after_it() {
+        for spaces in [SpaceHandling::Hang, SpaceHandling::HangAtWraps] {
+            assert_eq!(
+                lines("abc   d", 2.0, BreakWords::Overflowing, spaces),
+                [0..2, 2..6, 6..7]
+            );
+            assert_eq!(lines("ab   c", 2.0, BreakWords::Anywhere, spaces), [0..5, 5..6]);
+        }
+        // Breaking anywhere, a space that has to be seen isn't put first on a line.
+        assert_eq!(
+            lines("abcd ef", 4.0, BreakWords::Anywhere, SpaceHandling::BreakSpaces),
+            [0..3, 3..7]
+        );
+    }
+
+    #[test]
+    fn a_nowrap_span_stays_on_a_line() {
+        let text = "a b c d";
+        let span = |range, nowrap| Span {
+            range,
+            nowrap,
+            ..Span::default()
+        };
+        let lines = |spans: &[Span], width, words| {
+            let mut lines = Vec::new();
+            let policy = SpacePolicy::new(spans, 0);
+            break_lines(text, &advances(text), width, words, false, policy, &mut lines);
+            lines
+        };
+        // "b c" together, and the space after it wraps or doesn't as its own span says.
+        let spans = [span(0..2, false), span(2..5, true), span(5..7, false)];
+        for words in [BreakWords::Never, BreakWords::Overflowing, BreakWords::Anywhere] {
+            assert_eq!(lines(&spans, 2.0, words), [0..2, 2..6, 6..7], "{words:?}");
+        }
+        let spans = [span(0..2, false), span(2..6, true), span(6..7, false)];
+        assert_eq!(lines(&spans, 2.0, BreakWords::Never), [0..2, 2..7]);
+        assert_eq!(lines(&[span(0..7, true)], 1.0, BreakWords::Overflowing), [0..7]);
     }
 
     #[test]

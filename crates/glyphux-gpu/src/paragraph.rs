@@ -87,6 +87,10 @@ pub struct Span {
     pub edges: [f32; 2],
     /// How preserved spaces contribute to line width and wrapping. No input is collapsed.
     pub spaces: SpaceHandling,
+    /// Keeps the span on one line (CSS `text-wrap-mode: nowrap`, or `white-space: nowrap` on part of a text): lines
+    /// break only at the line breaks in it. A line may break between it and a span without this, and after a space
+    /// when the space's own span is without it.
+    pub nowrap: bool,
     /// Absolute line box height in pixels, including half-leading above and below the font's extents.
     /// `None` uses the font's natural line height times [`ParagraphStyle::line_spacing`].
     pub line_height: Option<f32>,
@@ -397,8 +401,8 @@ pub fn layout_into(
 /// [`layout_into`] with lines set beside `bands`: each wrapping line in the room they leave where it sits, and
 /// aligned in that room. Candidate lines account for every run's metrics and inline box before final
 /// shaping. If a taller run reaches another band, the line is rebroken in the tighter room; that room
-/// stays narrowed even if the taller run moves to the next line. Without a width or wrapping, bands
-/// change nothing.
+/// stays narrowed even if the taller run moves to the next line. Lines that don't wrap go beside bands too, or
+/// below them when they don't fit. Without a width, bands change nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn layout_around_into(
     shaper: &mut Shaper,
@@ -410,13 +414,12 @@ pub fn layout_around_into(
     can_draw: impl FnMut(&ShapingFont, char) -> bool,
     out: &mut Paragraphs,
 ) {
-    let wraps = style.wrap && style.width.is_some();
     let input = Input {
         text,
         spans,
         fonts,
         style,
-        bands: if wraps { bands } else { &[] },
+        bands: if style.width.is_some() { bands } else { &[] },
         shortcuts: true,
     };
     lay_out(shaper, &input, can_draw, out);
@@ -430,7 +433,7 @@ struct Input<'a> {
     spans: &'a [Span],
     fonts: &'a [&'a [&'a ShapingFont]],
     style: &'a ParagraphStyle,
-    /// Where lines are set narrower: empty without a width and wrapping.
+    /// Where lines are set narrower: empty without a width.
     bands: &'a [Band],
     shortcuts: bool,
 }
@@ -545,11 +548,13 @@ fn simple_ascii(
     }
     let pen = place(out, &sc.measured, &item, span, fonts.len(), 0.0, 0);
     let (above, height) = span_extents(font, span, style);
-    let tail = SpacePolicy::new(spans, 0).trailing_start(text, 0..text.len());
-    let hang = sc.measured[tail..]
-        .iter()
-        .map(|g| g.advance * size + spacing)
-        .sum::<f32>();
+    // It fits, so spaces that hang only where they don't are in its width.
+    let hang = if span.spaces == SpaceHandling::Hang {
+        let tail = SpacePolicy::new(spans, 0).trailing_start(text, 0..text.len());
+        sc.measured[tail..].iter().map(|g| g.advance * size + spacing).sum()
+    } else {
+        0.0f32
+    };
     let top = 0.0f32;
     let baseline = top + above;
     for g in &mut out.glyphs {
@@ -787,7 +792,7 @@ fn wrap_ascii(
                 pen = place(out, &sc.glyphs, item, span, fonts.len(), pen, 0);
             }
         }
-        let hang = spaces.hanging(t, &sc.advance, line.clone());
+        let hang = spaces.hanging_from(t, &sc.advance, line.clone(), pen, width, line.end == t.len());
         let baseline = top + above;
         let n = out.glyphs.len();
         for g in &mut out.glyphs[first..n] {
@@ -989,8 +994,8 @@ fn layout_paragraph(
             let mut probe = strut;
             loop {
                 inset = room(bands, top, probe);
-                let space = width - inset[0] - inset[1];
-                if space != broken_at {
+                let space = style.width.unwrap_or(width) - inset[0] - inset[1];
+                if style.wrap && space != broken_at {
                     break_lines(
                         &t[start..],
                         &sc.advance[start..],
@@ -1005,7 +1010,14 @@ fn layout_paragraph(
                     broken_at = space;
                 }
                 // Too narrow for its first word, it moves down past the bands beside it.
-                if inset == [0.0; 2] || first_word(t, &sc.advance, start, style.break_words, spaces) <= space {
+                let least = |sc: &Scratch| {
+                    if style.wrap {
+                        return first_word(t, &sc.advance, start, style.break_words, spaces);
+                    }
+                    let line = sc.lines[next].clone();
+                    seg_width(&sc.advance, &line) - spaces.hanging(t, &sc.advance, line)
+                };
+                if inset == [0.0; 2] || least(sc) <= space {
                     let height =
                         metrics::line_extents(input, &sc.items, para.start, sc.lines[next].clone(), &mut sc.aligned).1;
                     if height > probe && room(bands, top, height) != inset {
@@ -1110,7 +1122,9 @@ fn layout_paragraph(
         }
         // Trailing spaces hang: they sit at the logical end (visually right of a
         // left-to-right line, left of a right-to-left one).
-        let hang = spaces.hanging(t, &sc.advance, line.clone());
+        let forced = line.end == t.len() || t[line.clone()].ends_with(MANDATORY);
+        let across = width - inset[0] - inset[1];
+        let hang = spaces.hanging_from(t, &sc.advance, line.clone(), pen, across, forced);
         let line_rtl = rtl;
         let (x, w) = if line_rtl {
             (hang, pen - hang)
@@ -1144,6 +1158,11 @@ fn layout_paragraph(
         top += height;
     }
     top
+}
+
+/// The width of the bytes `range`, each as wide as `advance` says.
+fn seg_width(advance: &[f32], range: &Range<usize>) -> f32 {
+    advance[range.clone()].iter().sum()
 }
 
 /// How far in from the box's left and right edges `bands` set a line from `top` to `top + height`.
@@ -1299,6 +1318,7 @@ mod tests {
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: SpaceHandling::Hang,
+            nowrap: false,
             line_height: None,
             line_box: None,
         };
@@ -1349,6 +1369,7 @@ mod tests {
                     vertical_align: VerticalAlign::default(),
                     edges: [0.0; 2],
                     spaces: SpaceHandling::Hang,
+                    nowrap: false,
                     line_height: None,
                     line_box: None,
                 }];
@@ -1476,6 +1497,7 @@ mod tests {
                 vertical_align: VerticalAlign::default(),
                 edges: [0.0; 2],
                 spaces: SpaceHandling::Hang,
+                nowrap: false,
                 line_height: None,
                 line_box: None,
             }];
@@ -1540,6 +1562,7 @@ mod tests {
                     vertical_align: VerticalAlign::default(),
                     edges: [0.0; 2],
                     spaces: SpaceHandling::Hang,
+                    nowrap: false,
                     line_height: None,
                     line_box: None,
                 }];
@@ -1655,6 +1678,7 @@ mod tests {
                 vertical_align: VerticalAlign::default(),
                 edges: [0.0; 2],
                 spaces: SpaceHandling::Hang,
+                nowrap: false,
                 line_height: None,
                 line_box: None,
             };
@@ -1667,7 +1691,12 @@ mod tests {
                     span(half..text.len(), 1, 22.0, 2, -0.5),
                 ],
             ];
-            for spaces in [SpaceHandling::Hang, SpaceHandling::Preserve, SpaceHandling::BreakSpaces] {
+            for spaces in [
+                SpaceHandling::Hang,
+                SpaceHandling::HangAtWraps,
+                SpaceHandling::Preserve,
+                SpaceHandling::BreakSpaces,
+            ] {
                 for spans in &spans_sets {
                     let spans: Vec<_> = spans
                         .iter()
@@ -1720,6 +1749,7 @@ mod tests {
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: SpaceHandling::Hang,
+            nowrap: false,
             line_height: None,
             line_box: None,
         }];
@@ -1815,5 +1845,32 @@ mod tests {
         assert_eq!(below.lines[0].inset, [0.0; 2]);
         assert_eq!(below.lines[0].range, plain.lines[0].range);
         assert!((below.height - plain.height - 50.0).abs() < 1e-3);
+
+        // Lines that don't wrap go beside a band they fit beside, and below one they don't.
+        let one = |shaper: &mut Shaper, width, bands: &[Band]| {
+            let style = ParagraphStyle {
+                width: Some(width),
+                wrap: false,
+                ..Default::default()
+            };
+            let mut out = Paragraphs::default();
+            layout_around_into(
+                shaper,
+                text,
+                &spans,
+                fonts,
+                &style,
+                bands,
+                ShapingFont::has_glyph,
+                &mut out,
+            );
+            assert_eq!(out.lines.len(), 1);
+            out.lines.remove(0)
+        };
+        let free = one(&mut shaper, 300.0, &[]);
+        let fits = one(&mut shaper, free.width + 130.0, &[band]);
+        assert_eq!((fits.top, fits.inset, fits.width), (0.0, [120.0, 0.0], free.width));
+        let under = one(&mut shaper, 300.0, &[band]);
+        assert_eq!((under.top, under.inset), (50.0, [0.0; 2]));
     }
 }

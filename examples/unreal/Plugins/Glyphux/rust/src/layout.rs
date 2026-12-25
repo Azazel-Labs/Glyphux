@@ -357,6 +357,7 @@ pub fn rich_content(
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: paragraph::SpaceHandling::Hang,
+            nowrap: false,
             line_height: None,
             line_box: None,
         });
@@ -378,6 +379,7 @@ pub fn plain_content(text: &str, font: Obj<FontFace>, wght: Option<f32>, style: 
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: paragraph::SpaceHandling::Hang,
+            nowrap: false,
             line_height: None,
             line_box: None,
         }],

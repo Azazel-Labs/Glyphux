@@ -31,6 +31,7 @@ fn one(text: &str, size: f32) -> Vec<Span> {
         vertical_align: VerticalAlign::default(),
         edges: [0.0; 2],
         spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+        nowrap: false,
         line_height: None,
         line_box: None,
     }]
@@ -51,6 +52,7 @@ fn with_box(before: &str, b: InlineBox, after: &str, size: f32) -> (String, Vec<
         vertical_align: VerticalAlign::default(),
         edges: [0.0; 2],
         spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+        nowrap: false,
         line_height: None,
         line_box: None,
     };
@@ -342,6 +344,7 @@ fn mixed_sizes_share_a_line() {
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+            nowrap: false,
             line_height: None,
             line_box: None,
         },
@@ -355,6 +358,7 @@ fn mixed_sizes_share_a_line() {
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
             spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+            nowrap: false,
             line_height: None,
             line_box: None,
         },
