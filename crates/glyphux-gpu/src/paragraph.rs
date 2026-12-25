@@ -181,9 +181,11 @@ pub enum BreakWords {
     Overflowing,
     /// Never inside a word: one wider than the line overflows it (CSS `overflow-wrap: normal`).
     Never,
-    /// Between any two clusters, wherever the line runs out (CSS `word-break: break-all`, `overflow-wrap:
-    /// anywhere`).
+    /// Between any two clusters, wherever the line runs out (CSS `line-break: anywhere`).
     Anywhere,
+    /// Between any two letters, wherever the line runs out, but a letter and the space after it stay together where
+    /// they can (CSS `word-break: break-all`).
+    Letters,
 }
 
 impl Default for ParagraphStyle {
@@ -401,8 +403,8 @@ pub fn layout_into(
 /// [`layout_into`] with lines set beside `bands`: each wrapping line in the room they leave where it sits, and
 /// aligned in that room. Candidate lines account for every run's metrics and inline box before final
 /// shaping. If a taller run reaches another band, the line is rebroken in the tighter room; that room
-/// stays narrowed even if the taller run moves to the next line. Lines that don't wrap go beside bands too, or
-/// below them when they don't fit. Without a width, bands change nothing.
+/// stays narrowed even if the taller run moves to the next line. Text that doesn't wrap goes beside bands too, and
+/// overflows where it doesn't fit. Without a width, bands change nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn layout_around_into(
     shaper: &mut Shaper,
@@ -1009,15 +1011,11 @@ fn layout_paragraph(
                     sc.lines.extend(sc.rest.iter().map(|r| start + r.start..start + r.end));
                     broken_at = space;
                 }
-                // Too narrow for its first word, it moves down past the bands beside it.
-                let least = |sc: &Scratch| {
-                    if style.wrap {
-                        return first_word(t, &sc.advance, start, style.break_words, spaces);
-                    }
-                    let line = sc.lines[next].clone();
-                    seg_width(&sc.advance, &line) - spaces.hanging(t, &sc.advance, line)
-                };
-                if inset == [0.0; 2] || least(sc) <= space {
+                // Too narrow for its first word, it moves down past the bands beside it. Text that doesn't wrap stays.
+                if inset == [0.0; 2]
+                    || !style.wrap
+                    || first_word(t, &sc.advance, start, style.break_words, spaces) <= space
+                {
                     let height =
                         metrics::line_extents(input, &sc.items, para.start, sc.lines[next].clone(), &mut sc.aligned).1;
                     if height > probe && room(bands, top, height) != inset {
@@ -1158,11 +1156,6 @@ fn layout_paragraph(
         top += height;
     }
     top
-}
-
-/// The width of the bytes `range`, each as wide as `advance` says.
-fn seg_width(advance: &[f32], range: &Range<usize>) -> f32 {
-    advance[range.clone()].iter().sum()
 }
 
 /// How far in from the box's left and right edges `bands` set a line from `top` to `top + height`.
@@ -1846,7 +1839,7 @@ mod tests {
         assert_eq!(below.lines[0].range, plain.lines[0].range);
         assert!((below.height - plain.height - 50.0).abs() < 1e-3);
 
-        // Lines that don't wrap go beside a band they fit beside, and below one they don't.
+        // Text that doesn't wrap goes beside a band, whether it fits there or not.
         let one = |shaper: &mut Shaper, width, bands: &[Band]| {
             let style = ParagraphStyle {
                 width: Some(width),
@@ -1870,7 +1863,7 @@ mod tests {
         let free = one(&mut shaper, 300.0, &[]);
         let fits = one(&mut shaper, free.width + 130.0, &[band]);
         assert_eq!((fits.top, fits.inset, fits.width), (0.0, [120.0, 0.0], free.width));
-        let under = one(&mut shaper, 300.0, &[band]);
-        assert_eq!((under.top, under.inset), (50.0, [0.0; 2]));
+        let over = one(&mut shaper, 300.0, &[band]);
+        assert_eq!((over.top, over.inset, over.width), (0.0, [120.0, 0.0], free.width));
     }
 }

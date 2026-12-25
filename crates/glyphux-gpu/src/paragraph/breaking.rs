@@ -68,14 +68,13 @@ impl<'a> SpacePolicy<'a> {
         forced: bool,
     ) -> f32 {
         let from = self.trailing_start(text, range.clone());
-        let tail = text[from..range.end].char_indices().map(|(i, _)| from + i);
+        let tail = text[from..range.end].char_indices().rev().map(|(i, _)| from + i);
         let (mut always, mut past) = (0.0f32, 0.0f32);
+        // Only the spaces right before the break: not those before others that hang.
+        let mut last = forced;
         for i in tail {
-            let to = if forced && self.at(i) == SpaceHandling::HangAtWraps {
-                &mut past
-            } else {
-                &mut always
-            };
+            last &= self.at(i) == SpaceHandling::HangAtWraps || advance[i] == 0.0;
+            let to = if last { &mut past } else { &mut always };
             *to += advance[i];
         }
         always + past.min((pen - always - room).max(0.0))
@@ -125,6 +124,13 @@ impl<'a> SpacePolicy<'a> {
     }
 }
 
+impl BreakWords {
+    /// Whether a line may break in a word before it runs out of others.
+    fn anywhere(self) -> bool {
+        matches!(self, Self::Anywhere | Self::Letters)
+    }
+}
+
 impl SpaceHandling {
     /// Whether spaces at the end of a line that wraps hang.
     fn lets_hang(self) -> bool {
@@ -168,7 +174,7 @@ pub(super) fn break_lines(
         let seg = prev..bo;
         let w = seg_width(seg.clone());
         let visible = w - spaces.hanging(t, advance, seg.clone());
-        if words == BreakWords::Anywhere && line_width + visible > width {
+        if words.anywhere() && line_width + visible > width {
             // Fill the line, breaking between clusters where it runs out; spaces at its end hang.
             let mut x = line_width;
             // Where the last cluster on the line starts, if it isn't the line's first.
@@ -183,7 +189,7 @@ pub(super) fn break_lines(
                     && (!nowrap || spaces.wraps_before(t, o))
                 {
                     // A word takes its last letter along to the next line rather than leave a space first there.
-                    let at = last.filter(|_| space).unwrap_or(o);
+                    let at = last.filter(|_| space && words == BreakWords::Letters).unwrap_or(o);
                     lines.push(line_start..at);
                     line_start = at;
                     x = seg_width(at..o);
@@ -246,7 +252,7 @@ pub(super) fn break_lines(
 pub(super) fn first_word(t: &str, advance: &[f32], start: usize, words: BreakWords, spaces: SpacePolicy<'_>) -> f32 {
     let rest = &t[start..];
     let nowrap = spaces.spans.iter().any(|s| s.nowrap);
-    let end = if words == BreakWords::Anywhere && !nowrap {
+    let end = if words.anywhere() && !nowrap {
         rest.char_indices().nth(1).map_or(rest.len(), |(i, _)| i)
     } else {
         spaces
@@ -391,11 +397,10 @@ mod tests {
             );
             assert_eq!(lines("ab   c", 2.0, BreakWords::Anywhere, spaces), [0..5, 5..6]);
         }
-        // Breaking anywhere, a space that has to be seen isn't put first on a line.
-        assert_eq!(
-            lines("abcd ef", 4.0, BreakWords::Anywhere, SpaceHandling::BreakSpaces),
-            [0..3, 3..7]
-        );
+        // Breaking between letters, a space that has to be seen isn't put first on a line. Breaking anywhere, it is.
+        let spaces = SpaceHandling::BreakSpaces;
+        assert_eq!(lines("abcd ef", 4.0, BreakWords::Letters, spaces), [0..3, 3..7]);
+        assert_eq!(lines("abcd ef", 4.0, BreakWords::Anywhere, spaces), [0..4, 4..7]);
     }
 
     #[test]
