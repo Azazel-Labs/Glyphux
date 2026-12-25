@@ -356,8 +356,9 @@ pub fn rich_content(
             inline_box: None,
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
-            spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+            spaces: paragraph::SpaceHandling::Hang,
             line_height: None,
+            line_box: None,
         });
     }
     out
@@ -376,8 +377,9 @@ pub fn plain_content(text: &str, font: Obj<FontFace>, wght: Option<f32>, style: 
             inline_box: None,
             vertical_align: VerticalAlign::default(),
             edges: [0.0; 2],
-            spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
+            spaces: paragraph::SpaceHandling::Hang,
             line_height: None,
+            line_box: None,
         }],
         fonts: vec![(font, wght.map(f32::to_bits))],
         styles: vec![style.clone()],

@@ -176,3 +176,53 @@ fn later_tall_runs_and_objects_respect_every_intersected_band() {
         }
     }
 }
+
+/// A span with a line box of its own: a set line height is all it takes up, whichever font draws it, and with
+/// none each font it's drawn in counts by its natural height too.
+#[test]
+fn a_spans_line_box_holds_whichever_fonts_draw_it() {
+    let latin = include_bytes!("../../../../examples/web-demo/assets/InterVariable-Latin.ttf");
+    let thai = include_bytes!("../../../../examples/web-demo/assets/NotoSansThai-Subset.ttf");
+    let latin = ShapingFont::new(0, Arc::new(latin.to_vec()), 0).unwrap();
+    let thai = ShapingFont::new(1, Arc::new(thai.to_vec()), 0).unwrap();
+    let mut shaper = Shaper::new();
+    let mut lay = |text: &str, line_height, line_box, vertical_align| {
+        let spans = [Span {
+            range: 0..text.len(),
+            size: 20.0,
+            line_height,
+            line_box,
+            vertical_align,
+            ..Default::default()
+        }];
+        let style = ParagraphStyle::default();
+        let fonts: &[&[&ShapingFont]] = &[&[&latin, &thai]];
+        let p = layout(&mut shaper, text, &spans, fonts, &style, ShapingFont::has_glyph);
+        assert_eq!(p.lines.len(), 1);
+        assert_eq!(p.glyphs.iter().any(|g| g.font == 1), text.contains('\u{e17}'));
+        (p.lines[0].baseline, p.lines[0].height)
+    };
+    let natural = |f: &ShapingFont| {
+        let (a, d, h) = line_metrics(f, 20.0, 1.0);
+        LineStrut::new(a, d, h)
+    };
+    let (a, d, _) = line_metrics(&latin, 20.0, 1.0);
+    let (mixed, only) = ("ab \u{e17}\u{e19}", "\u{e17}\u{e19}");
+    for align in [VerticalAlign::default(), VerticalAlign::Top, VerticalAlign::Bottom] {
+        for height in [10.0, 24.0, 60.0] {
+            let own = LineStrut::new(a, d, height);
+            let plain = lay("ab", Some(height), Some(own), align);
+            assert_eq!(plain, lay("ab", Some(height), None, align));
+            assert_eq!(lay(mixed, Some(height), Some(own), align), plain, "{height}, {align:?}");
+            assert_eq!(lay(only, Some(height), Some(own), align), plain, "{height}, {align:?}");
+        }
+    }
+    let both = natural(&latin).union(natural(&thai));
+    assert!(both != natural(&latin), "fonts of different heights");
+    for text in [mixed, only] {
+        let line = lay(text, None, Some(natural(&latin)), VerticalAlign::default());
+        assert_eq!(line, (both.above, both.above + both.below));
+    }
+    // Without a line box, a set height is centered on each font, as it was.
+    assert!(lay(mixed, Some(24.0), None, VerticalAlign::default()).1 > 24.0);
+}

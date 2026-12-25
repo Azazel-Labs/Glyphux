@@ -1,5 +1,5 @@
 //! Candidate and emitted lines use the same baseline extent calculation.
-use super::{Aligned, Input, Item, LineFit, VerticalAlign, span_at, span_extents, span_metrics};
+use super::{Aligned, Input, Item, LineFit, VerticalAlign, span_at, span_box, span_extents};
 use std::ops::Range;
 
 pub(super) fn line_extents(
@@ -26,12 +26,7 @@ pub(super) fn line_extents(
             }
         } else {
             let font = input.fonts[span.fonts.min(input.fonts.len() - 1)][item.font];
-            fit.text(
-                span_metrics(font, span, input.style),
-                span.vertical_align,
-                0..0,
-                aligned,
-            );
+            fit.text(span_box(font, span, input.style), span.vertical_align, 0..0, aligned);
         }
     }
     fit.finish(aligned, input, start)

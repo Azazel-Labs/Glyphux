@@ -385,6 +385,7 @@ impl GlyphuxLabel {
                     edges: [0.0; 2],
                     spaces: SpaceHandling::Hang,
                     line_height: None,
+                    line_box: None,
                 }];
                 core.layout(s, &text, &spans, vec![fonts], vec![style.clone()], &paragraph);
             } else {
