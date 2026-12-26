@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use glyphux_gpu::paragraph::{
-    BreakWords, INLINE_BOX, InlineBox, LaidGlyph, ParagraphStyle, Paragraphs, Span, VerticalAlign, layout,
+    BreakWords, INLINE_BOX, InlineBox, LaidGlyph, LineBreaking, ParagraphStyle, Paragraphs, Span, VerticalAlign, layout,
 };
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
@@ -32,6 +32,7 @@ fn one(text: &str, size: f32) -> Vec<Span> {
         edges: [0.0; 2],
         spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
         nowrap: false,
+        breaking: LineBreaking::default(),
         line_height: None,
         line_box: None,
     }]
@@ -53,6 +54,7 @@ fn with_box(before: &str, b: InlineBox, after: &str, size: f32) -> (String, Vec<
         edges: [0.0; 2],
         spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
         nowrap: false,
+        breaking: LineBreaking::default(),
         line_height: None,
         line_box: None,
     };
@@ -345,6 +347,7 @@ fn mixed_sizes_share_a_line() {
             edges: [0.0; 2],
             spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
             nowrap: false,
+            breaking: LineBreaking::default(),
             line_height: None,
             line_box: None,
         },
@@ -359,6 +362,7 @@ fn mixed_sizes_share_a_line() {
             edges: [0.0; 2],
             spaces: glyphux_gpu::paragraph::SpaceHandling::Hang,
             nowrap: false,
+            breaking: LineBreaking::default(),
             line_height: None,
             line_box: None,
         },

@@ -1,8 +1,8 @@
 //! Per-span whitespace and allocation-free merging of Unicode and preserved-space breaks.
 
+use super::linebreak::{Break, Breaks, LineBreaking};
 use super::{BreakWords, Span, span_at};
 use std::ops::Range;
-use unicode_linebreak::{BreakOpportunity, linebreaks};
 
 /// Treatment of spaces already preserved by the caller. This does not collapse text,
 /// expand tabs, or disable wrapping; use `ParagraphStyle::wrap` for the latter.
@@ -88,11 +88,13 @@ impl<'a> SpacePolicy<'a> {
         let nowrap = |byte: usize| self.spans[span_at(self.spans, self.offset + byte)].nowrap;
         !nowrap(o - before.len_utf8()) || (!separator(before) && o < text.len() && !nowrap(o))
     }
-    fn breaks<'b>(self, text: &'b str) -> impl Iterator<Item = (usize, BreakOpportunity)> + 'b
+    fn breaks<'b>(self, text: &'b str) -> impl Iterator<Item = (usize, Break)> + 'b
     where
         'a: 'b,
     {
-        let mut unicode = linebreaks(text).peekable();
+        let ruled = self.spans.iter().any(|s| s.breaking != LineBreaking::default());
+        let rules = ruled.then_some(move |byte: usize| self.spans[span_at(self.spans, self.offset + byte)].breaking);
+        let mut unicode = Breaks::new(text, rules).peekable();
         let extra = self.spans.iter().any(|s| s.spaces == SpaceHandling::BreakSpaces);
         let mut spaces = extra
             .then(|| text.char_indices())
@@ -113,21 +115,19 @@ impl<'a> SpacePolicy<'a> {
             }
             (_, Some(s)) => {
                 spaces.next();
-                Some((s, BreakOpportunity::Allowed))
+                Some((s, Break::May))
             }
             (Some(_), None) => unicode.next(),
             (None, None) => None,
         });
-        merged.filter(move |&(o, kind)| {
-            !nowrap || kind == BreakOpportunity::Mandatory || o == text.len() || self.wraps_before(text, o)
-        })
+        merged.filter(move |&(o, kind)| !nowrap || kind == Break::Must || o == text.len() || self.wraps_before(text, o))
     }
 }
 
 impl BreakWords {
     /// Whether a line may break in a word before it runs out of others.
     fn anywhere(self) -> bool {
-        matches!(self, Self::Anywhere | Self::Letters)
+        self == Self::Anywhere
     }
 }
 
@@ -171,38 +171,32 @@ pub(super) fn break_lines(
     let seg_width = |r: Range<usize>| -> f32 { advance[r].iter().sum() };
     let breaks = (!unbroken).then(|| spaces.breaks(t)).into_iter().flatten();
     for (bo, kind) in breaks {
+        if kind == Break::Letters && advance[bo] == 0.0 {
+            continue; // Inside a cluster.
+        }
         let seg = prev..bo;
         let w = seg_width(seg.clone());
         let visible = w - spaces.hanging(t, advance, seg.clone());
         if words.anywhere() && line_width + visible > width {
             // Fill the line, breaking between clusters where it runs out; spaces at its end hang.
             let mut x = line_width;
-            // Where the last cluster on the line starts, if it isn't the line's first.
-            let mut last = None;
             for (o, c) in t[seg.clone()].char_indices() {
                 let o = seg.start + o;
-                let space = hangs(c);
                 if x + advance[o] > width
                     && x > 0.0
                     && advance[o] > 0.0
-                    && !(space && spaces.at(o).lets_hang())
+                    && !(hangs(c) && spaces.at(o).lets_hang())
                     && (!nowrap || spaces.wraps_before(t, o))
                 {
-                    // A word takes its last letter along to the next line rather than leave a space first there.
-                    let at = last.filter(|_| space && words == BreakWords::Letters).unwrap_or(o);
-                    lines.push(line_start..at);
-                    line_start = at;
-                    x = seg_width(at..o);
-                    last = None;
-                }
-                if advance[o] > 0.0 {
-                    last = (o > line_start && !space).then_some(o);
+                    lines.push(line_start..o);
+                    line_start = o;
+                    x = 0.0;
                 }
                 x += advance[o];
             }
             line_width = x;
             prev = bo;
-            if kind == BreakOpportunity::Mandatory && bo < t.len() {
+            if kind == Break::Must && bo < t.len() {
                 lines.push(line_start..bo);
                 line_start = bo;
                 line_width = 0.0;
@@ -237,7 +231,7 @@ pub(super) fn break_lines(
             line_width += w;
         }
         prev = bo;
-        if kind == BreakOpportunity::Mandatory && bo < t.len() {
+        if kind == Break::Must && bo < t.len() {
             lines.push(line_start..bo);
             line_start = bo;
             line_width = 0.0;
@@ -258,7 +252,7 @@ pub(super) fn first_word(t: &str, advance: &[f32], start: usize, words: BreakWor
         spaces
             .shifted(start)
             .breaks(rest)
-            .next()
+            .find(|&(bo, kind)| kind != Break::Letters || advance[start + bo] > 0.0)
             .map_or(rest.len(), |(bo, _)| bo)
     };
     advance[start..start + end].iter().sum::<f32>() - spaces.hanging(t, advance, start..start + end)
@@ -267,6 +261,7 @@ pub(super) fn first_word(t: &str, advance: &[f32], start: usize, words: BreakWor
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
+    use super::super::linebreak::WordBreaking;
     use super::*;
 
     fn spans(text: &str, spaces: SpaceHandling) -> [Span; 1] {
@@ -397,10 +392,36 @@ mod tests {
             );
             assert_eq!(lines("ab   c", 2.0, BreakWords::Anywhere, spaces), [0..5, 5..6]);
         }
-        // Breaking between letters, a space that has to be seen isn't put first on a line. Breaking anywhere, it is.
-        let spaces = SpaceHandling::BreakSpaces;
-        assert_eq!(lines("abcd ef", 4.0, BreakWords::Letters, spaces), [0..3, 3..7]);
-        assert_eq!(lines("abcd ef", 4.0, BreakWords::Anywhere, spaces), [0..4, 4..7]);
+    }
+
+    #[test]
+    fn words_that_break_between_letters_do_so_between_clusters() {
+        let lines = |text: &str, advance: &[f32], width, words, spaces| {
+            let spans = [Span {
+                range: 0..text.len(),
+                spaces,
+                breaking: LineBreaking {
+                    words: WordBreaking::BreakAll,
+                    ..LineBreaking::default()
+                },
+                ..Span::default()
+            }];
+            let mut lines = Vec::new();
+            let policy = SpacePolicy::new(&spans, 0);
+            break_lines(text, advance, width, words, false, policy, &mut lines);
+            (lines, first_word(text, advance, 0, words, policy))
+        };
+        // A space that has to be seen isn't put first on a line. Breaking anywhere, it is.
+        let (text, spaces) = ("abcd ef", SpaceHandling::BreakSpaces);
+        let advance = advances(text);
+        assert_eq!(lines(text, &advance, 4.0, BreakWords::Never, spaces).0, [0..3, 3..7]);
+        assert_eq!(lines(text, &advance, 4.0, BreakWords::Anywhere, spaces).0, [0..4, 4..7]);
+        // A ligature of "fi" stays whole.
+        let advance = [2.0, 0.0, 1.0, 0.0];
+        assert_eq!(
+            lines("fix", &advance, 1.0, BreakWords::Never, SpaceHandling::Hang),
+            (vec![0..2, 2..3], 2.0)
+        );
     }
 
     #[test]

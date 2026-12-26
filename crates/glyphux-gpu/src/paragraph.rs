@@ -5,7 +5,7 @@
 //! * Hard breaks (`\n`) end paragraphs; each paragraph gets the Unicode bidi algorithm.
 //! * Each span's text goes to the first of its fonts that can draw each character (font
 //!   fallback, [`crate::shaping::split_runs_with`]), and is shaped in script runs.
-//! * Lines break at the opportunities of UAX #14 (`unicode-linebreak`) where they would grow
+//! * Lines break where Unicode 18's UAX #14 lets them ([`Span::breaking`] has CSS's variations) where they would grow
 //!   past the width; a word wider than the line breaks between its clusters. Trailing spaces
 //!   hang past the line's end by default; [`Span::spaces`] can preserve their width and add breaks between them.
 //! * Each line is shaped again on its own (shaping never joins across a break) and put in
@@ -22,9 +22,11 @@ use unicode_bidi::{BidiClass, BidiInfo};
 mod breaking;
 #[cfg(test)]
 mod line_metrics_tests;
+mod linebreak;
 mod metrics;
 pub use breaking::SpaceHandling;
 use breaking::{SpacePolicy, break_lines, first_word};
+pub use linebreak::{LineBreaking, Strictness, WordBreaking, line_breaks};
 
 use crate::shaping::{ShapedGlyph, Shaper, ShapingFont};
 use crate::text::Align;
@@ -91,6 +93,8 @@ pub struct Span {
     /// break only at the line breaks in it. A line may break between it and a span without this, and after a space
     /// when the space's own span is without it.
     pub nowrap: bool,
+    /// How strictly its lines break (CSS's `line-break`), and whether they break inside words (`word-break`).
+    pub breaking: LineBreaking,
     /// Absolute line box height in pixels, including half-leading above and below the font's extents.
     /// `None` uses the font's natural line height times [`ParagraphStyle::line_spacing`].
     pub line_height: Option<f32>,
@@ -167,7 +171,7 @@ pub struct ParagraphStyle {
     pub line_spacing: f32,
     /// Paragraph direction: `None` detects it from each paragraph's first strong character.
     pub base_rtl: Option<bool>,
-    /// Where lines may break inside a word, as CSS's `overflow-wrap` and `word-break` say.
+    /// Where lines may break inside a word too long for them, as CSS's `overflow-wrap` says.
     pub break_words: BreakWords,
     /// Minimum baseline extents on every line. This is independent of which span starts the paragraph.
     pub strut: Option<LineStrut>,
@@ -183,9 +187,6 @@ pub enum BreakWords {
     Never,
     /// Between any two clusters, wherever the line runs out (CSS `line-break: anywhere`).
     Anywhere,
-    /// Between any two letters, wherever the line runs out, but a letter and the space after it stay together where
-    /// they can (CSS `word-break: break-all`).
-    Letters,
 }
 
 impl Default for ParagraphStyle {
@@ -1312,6 +1313,7 @@ mod tests {
             edges: [0.0; 2],
             spaces: SpaceHandling::Hang,
             nowrap: false,
+            breaking: LineBreaking::default(),
             line_height: None,
             line_box: None,
         };
@@ -1363,6 +1365,7 @@ mod tests {
                     edges: [0.0; 2],
                     spaces: SpaceHandling::Hang,
                     nowrap: false,
+                    breaking: LineBreaking::default(),
                     line_height: None,
                     line_box: None,
                 }];
@@ -1491,6 +1494,7 @@ mod tests {
                 edges: [0.0; 2],
                 spaces: SpaceHandling::Hang,
                 nowrap: false,
+                breaking: LineBreaking::default(),
                 line_height: None,
                 line_box: None,
             }];
@@ -1556,6 +1560,7 @@ mod tests {
                     edges: [0.0; 2],
                     spaces: SpaceHandling::Hang,
                     nowrap: false,
+                    breaking: LineBreaking::default(),
                     line_height: None,
                     line_box: None,
                 }];
@@ -1672,6 +1677,7 @@ mod tests {
                 edges: [0.0; 2],
                 spaces: SpaceHandling::Hang,
                 nowrap: false,
+                breaking: LineBreaking::default(),
                 line_height: None,
                 line_box: None,
             };
@@ -1743,6 +1749,7 @@ mod tests {
             edges: [0.0; 2],
             spaces: SpaceHandling::Hang,
             nowrap: false,
+            breaking: LineBreaking::default(),
             line_height: None,
             line_box: None,
         }];

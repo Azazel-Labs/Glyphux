@@ -124,14 +124,19 @@ layout for other space policies.
 
 [`paragraph::layout`](src/paragraph.rs) lays out text in styled spans, each with its font
 list (font fallback) and size: hard breaks, the bidi algorithm per paragraph, lines broken
-at a width at UAX #14 opportunities (clusters for words wider than a line), each line
-shaped on its own and put in visual order, then aligned. It returns positioned glyphs, each
+at a width where Unicode's UAX #14 lets them (between clusters for words wider than a line),
+each line shaped on its own and put in visual order, then aligned. It returns positioned glyphs, each
 with its span's style tag, and the lines' metrics, for any renderer to place.
+
+`Span::breaking` has what CSS's `line-break` and `word-break` say: how strict the rules for
+Chinese and Japanese are (`strict`, `normal`, `loose`), and whether words stay whole in every
+script (`keep-all`, for Korean) or break between any letters (`break-all`). Where lines break
+passes all 19,346 of Unicode 18's test cases for it.
 
 ## Features
 
 * `shaping` (default): OpenType shaping with [HarfRust](https://github.com/harfbuzz/harfrust)
   and the Unicode bidi algorithm (`Shaper`, `ShapingFont`, `text::layout_text`), and
-  paragraph layout with [unicode-linebreak](https://crates.io/crates/unicode-linebreak).
+  paragraph layout with the line breaking of Unicode 18.
 * `glsl`: the draw shaders' functions in GLSL (`glsl::text_library`, `glsl::color_library`).
 * `spirv`: the compute kernels in SPIR-V (`spirv::kernel`).

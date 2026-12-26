@@ -6,7 +6,7 @@
 //! of the frame (see `server`). Changes of text, fonts or box lay the text out again; the
 //! others only place its glyphs again.
 
-use glyphux_wgpu::glyphux_gpu::paragraph::{ParagraphStyle, SpaceHandling, Span, VerticalAlign};
+use glyphux_wgpu::glyphux_gpu::paragraph::{LineBreaking, ParagraphStyle, SpaceHandling, Span, VerticalAlign};
 use glyphux_wgpu::text::Align as TextAlign;
 use godot::classes::notify::CanvasItemNotification;
 use godot::classes::{CanvasItem, Curve2D, Font, INode2D, Node2D};
@@ -385,6 +385,7 @@ impl GlyphuxLabel {
                     edges: [0.0; 2],
                     spaces: SpaceHandling::Hang,
                     nowrap: false,
+                    breaking: LineBreaking::default(),
                     line_height: None,
                     line_box: None,
                 }];

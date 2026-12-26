@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "bytemuck",
  "lzfse_rust",
@@ -296,14 +296,14 @@ dependencies = [
 
 [[package]]
 name = "glyphux-atlas"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "glyphux",
 ]
 
 [[package]]
 name = "glyphux-cli"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "clap",
  "glyphux",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-examples"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "glyphux",
  "glyphux-wgpu",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-godot"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "glyphux-gpu",
  "glyphux-wgpu",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "bytemuck",
  "glyphux",
@@ -338,12 +338,11 @@ dependencies = [
  "naga",
  "read-fonts",
  "unicode-bidi",
- "unicode-linebreak",
 ]
 
 [[package]]
 name = "glyphux-wgpu"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "bytemuck",
  "glyphux",
@@ -1093,12 +1092,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unicode-linebreak"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-width"
