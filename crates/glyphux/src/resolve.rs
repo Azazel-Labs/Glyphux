@@ -73,9 +73,14 @@ impl Shape {
         // font's `M`), and the pieces wouldn't link.
         let mut cuts: Vec<Vec<(f64, Vec2)>> = vec![Vec::new(); segments.len()];
         let mut hits = Vec::new();
-        for i in 0..segments.len() {
-            for j in i + 1..segments.len() {
-                if !overlaps(boxes[i], boxes[j], same) {
+        // From left to right, so each segment only meets those that start before it ends.
+        let mut by_left: Vec<usize> = (0..segments.len()).collect();
+        by_left.sort_unstable_by(|&a, &b| boxes[a].0.x.total_cmp(&boxes[b].0.x));
+        for (k, &one) in by_left.iter().enumerate() {
+            let right = boxes[one].1.x + same;
+            for &other in by_left[k + 1..].iter().take_while(|&&o| boxes[o].0.x <= right) {
+                let (i, j) = (one.min(other), one.max(other));
+                if !overlaps(boxes[i], boxes[j], same) || only_share_an_end(&segments[i].1, &segments[j].1) {
                     continue;
                 }
                 hits.clear();
@@ -123,7 +128,7 @@ impl Shape {
         // Whether a piece separates filled from empty space; `Some(true)` if the fill is on
         // its left (it must be turned around), `None` if it doesn't separate them.
         let mut classify = |s: &Segment| -> Option<bool> {
-            let len = s.length();
+            let len = rough_length(s);
             let mut d = s.direction(0.5).normalize_or_zero();
             if d.is_zero() {
                 d = (s.end() - s.start()).normalize_or_zero();
@@ -134,8 +139,8 @@ impl Shape {
             let p = s.point(0.5);
             let right = d.perpendicular(false);
             let eps = (1e-7 * scale).min(0.01 * len).max(1e-12 * scale);
-            let filled_right = fill_rule.is_filled(self.winding_number_with(p + right * eps, &mut crossings));
-            let filled_left = fill_rule.is_filled(self.winding_number_with(p - right * eps, &mut crossings));
+            let filled_right = fill_rule.is_filled(winding_number(&segments, &boxes, p + right * eps, &mut crossings));
+            let filled_left = fill_rule.is_filled(winding_number(&segments, &boxes, p - right * eps, &mut crossings));
             (filled_right != filled_left).then_some(filled_left)
         };
 
@@ -152,7 +157,7 @@ impl Shape {
                 let longest = contour
                     .edges
                     .iter()
-                    .max_by(|a, b| a.segment.length().total_cmp(&b.segment.length()));
+                    .max_by(|a, b| rough_length(&a.segment).total_cmp(&rough_length(&b.segment)));
                 match longest.map(|e| classify(&e.segment)) {
                     Some(Some(flip)) => {
                         for e in &contour.edges {
@@ -212,6 +217,74 @@ fn overlaps(a: (Vec2, Vec2), b: (Vec2, Vec2), margin: f64) -> bool {
     a.0.x <= b.1.x + margin && b.0.x <= a.1.x + margin && a.0.y <= b.1.y + margin && b.0.y <= a.1.y + margin
 }
 
+/// The length of `s`, or less where it curves a lot.
+fn rough_length(s: &Segment) -> f64 {
+    let mid = s.point(0.5);
+    (mid - s.start()).length() + (s.end() - mid).length()
+}
+
+/// The winding number around `p` of the contours that `segments` make up, `boxes` being the
+/// segments' bounds.
+fn winding_number(
+    segments: &[(usize, Segment)],
+    boxes: &[(Vec2, Vec2)],
+    p: Vec2,
+    crossings: &mut Vec<(f64, i32)>,
+) -> i32 {
+    crossings.clear();
+    let mut sum = 0;
+    for ((_, s), (lo, hi)) in segments.iter().zip(boxes) {
+        if p.y < lo.y || p.y > hi.y || hi.x <= p.x {
+            continue;
+        }
+        if lo.x > p.x {
+            // All of it is on the right: however it winds, it ends up above or below `p`.
+            sum += i32::from(s.end().y > p.y) - i32::from(s.start().y > p.y);
+        } else {
+            s.scanline_crossings(p.y, crossings);
+        }
+    }
+    // Clockwise contours (filled) cross downward on the right of an interior point.
+    -(sum + crossings.iter().filter(|(x, _)| *x > p.x).map(|(_, d)| *d).sum::<i32>())
+}
+
+/// Whether `a` and `b` share an end and certainly nothing else, as most edges do with the next
+/// one of their contour: seen from there, the control points of one lie in other directions than
+/// those of the other. Finding out by halving them takes long, down to the end they share.
+fn only_share_an_end(a: &Segment, b: &Segment) -> bool {
+    let at = match (
+        a.start() == b.start() || a.start() == b.end(),
+        a.end() == b.start() || a.end() == b.end(),
+    ) {
+        (true, false) => a.start(),
+        (false, true) => a.end(),
+        _ => return false,
+    };
+    // Whether `v` points between `lo` and `hi`, which are less than half a turn apart.
+    let between = |(lo, hi): (Vec2, Vec2), v: Vec2| {
+        lo.cross(v) >= 0.0 && v.cross(hi) >= 0.0 && (v.dot(lo) > 0.0 || v.dot(hi) > 0.0)
+    };
+    // The outermost directions of a segment's control points; `None` if they span half a turn.
+    let directions = |s: &Segment| {
+        let others = || s.control_points().iter().map(|&q| q - at).filter(|v| !v.is_zero());
+        let first = others().next()?;
+        let cone = others().fold((first, first), |(lo, hi), v| {
+            if lo.cross(v) < 0.0 {
+                (v, hi)
+            } else if hi.cross(v) > 0.0 {
+                (lo, v)
+            } else {
+                (lo, hi)
+            }
+        });
+        others().all(|v| between(cone, v)).then_some(cone)
+    };
+    let (Some(ca), Some(cb)) = (directions(a), directions(b)) else {
+        return false;
+    };
+    !between(ca, cb.0) && !between(ca, cb.1) && !between(cb, ca.0) && !between(cb, ca.1)
+}
+
 /// Whether `s` at `t` is within `same` of one of its ends.
 fn at_end(s: &Segment, t: f64, same: f64) -> bool {
     let p = s.point(t);
@@ -244,6 +317,15 @@ fn is_flat(s: &Segment, flat: f64) -> bool {
     })
 }
 
+/// The bounds of the control points of `s`, which hold it (its own, [`Segment::bounds`], take
+/// longer to find).
+fn hull(s: &Segment) -> (Vec2, Vec2) {
+    let pts = s.control_points();
+    pts[1..]
+        .iter()
+        .fold((pts[0], pts[0]), |(lo, hi), &q| (lo.min(q), hi.max(q)))
+}
+
 /// The crossings of `a` and `b` (whose parameters map to `ar` and `ba` of the whole
 /// segments), as pairs of whole-segment parameters: both are halved until flat, then their
 /// chords are intersected.
@@ -256,7 +338,8 @@ fn intersect(
     depth: u32,
     out: &mut Vec<(f64, f64)>,
 ) {
-    if !overlaps(a.bounds(), b.bounds(), flat) {
+    let (a_box, b_box) = (hull(a), hull(b));
+    if !overlaps(a_box, b_box, flat) {
         return;
     }
     let (a_flat, b_flat) = (is_flat(a, flat), is_flat(b, flat));
@@ -266,11 +349,8 @@ fn intersect(
         }
         return;
     }
-    let size = |s: &Segment| {
-        let (lo, hi) = s.bounds();
-        (hi - lo).length()
-    };
-    if !a_flat && (b_flat || size(a) >= size(b)) {
+    let size = |(lo, hi): (Vec2, Vec2)| (hi - lo).length_squared();
+    if !a_flat && (b_flat || size(a_box) >= size(b_box)) {
         let (a0, a1) = a.split(0.5);
         let mid = f64::midpoint(ar.0, ar.1);
         intersect(&a0, (ar.0, mid), b, br, flat, depth + 1, out);
@@ -345,29 +425,54 @@ fn sub_segment(s: &Segment, t0: f64, t1: f64) -> Segment {
     }
 }
 
+/// Pieces in the order of where they start from left to right, to find those that start at a point.
+struct Starts(Vec<(f64, usize)>);
+
+impl Starts {
+    fn new(pieces: &[Segment]) -> Self {
+        let mut v: Vec<(f64, usize)> = pieces.iter().enumerate().map(|(k, p)| (p.start().x, k)).collect();
+        v.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        Starts(v)
+    }
+
+    /// The pieces that start no farther than `same` from `x` across.
+    fn near(&self, x: f64, same: f64) -> impl Iterator<Item = usize> {
+        let first = self.0.partition_point(|s| s.0 < x - same);
+        self.0[first..].iter().take_while(move |s| s.0 <= x + same).map(|s| s.1)
+    }
+}
+
 /// Drops pieces that repeat an earlier one (contours drawn twice, or sharing an edge with
 /// the same direction).
 fn dedup_pieces(pieces: &mut Vec<Segment>, same: f64) {
-    let close = |a: Vec2, b: Vec2| (a - b).length() <= same;
-    let mut kept: Vec<Segment> = Vec::with_capacity(pieces.len());
-    for p in pieces.drain(..) {
-        let repeat = kept
-            .iter()
-            .any(|k| close(k.start(), p.start()) && close(k.end(), p.end()) && close(k.point(0.5), p.point(0.5)));
-        if !repeat {
-            kept.push(p);
-        }
+    let close = |a: Vec2, b: Vec2| (a - b).length_squared() <= same * same;
+    let starts = Starts::new(pieces);
+    let mut repeats = vec![false; pieces.len()];
+    for (i, p) in pieces.iter().enumerate() {
+        repeats[i] = starts.near(p.start().x, same).any(|j| {
+            let k = &pieces[j];
+            j < i
+                && !repeats[j]
+                && close(k.start(), p.start())
+                && close(k.end(), p.end())
+                && close(k.point(0.5), p.point(0.5))
+        });
     }
-    *pieces = kept;
+    let mut repeats = repeats.into_iter();
+    pieces.retain(|_| repeats.next() == Some(false));
 }
 
 /// Links pieces end to start into closed contours, snapping their ends together. `None` if
 /// some piece can't be linked.
 fn link(mut pieces: Vec<Segment>, same: f64) -> Option<Vec<Contour>> {
-    let close = |a: Vec2, b: Vec2| (a - b).length() <= same;
+    let close = |a: Vec2, b: Vec2| (a - b).length_squared() <= same * same;
+    let starts = Starts::new(&pieces);
     let mut used = vec![false; pieces.len()];
     let mut contours = Vec::new();
-    while let Some(start) = used.iter().position(|u| !u) {
+    for start in 0..pieces.len() {
+        if used[start] {
+            continue;
+        }
         used[start] = true;
         let begin = pieces[start].start();
         let mut chain = vec![pieces[start]];
@@ -379,17 +484,21 @@ fn link(mut pieces: Vec<Segment>, same: f64) -> Option<Vec<Contour>> {
             // Of the pieces starting here, the one that turns most to the right keeps a
             // contour that touches another one at a point from crossing into it.
             let incoming = chain.last().expect("a piece").direction(1.0).normalize_or_zero();
-            let next = (0..pieces.len())
-                .filter(|&k| !used[k] && close(pieces[k].start(), end))
-                .max_by(|&x, &y| {
-                    let turn = |k: usize| -> f64 {
-                        let d = pieces[k].direction(0.0).normalize_or_zero();
-                        let (cross, dot) = (incoming.cross(d), incoming.dot(d));
-                        // Angle turned to the right: clockwise is a negative cross product.
-                        (-cross).atan2(dot)
-                    };
-                    turn(x).total_cmp(&turn(y))
-                })?;
+            let turn = |k: usize| -> f64 {
+                let d = pieces[k].direction(0.0).normalize_or_zero();
+                let (cross, dot) = (incoming.cross(d), incoming.dot(d));
+                // Angle turned to the right: clockwise is a negative cross product.
+                (-cross).atan2(dot)
+            };
+            let mut here = starts
+                .near(end.x, same)
+                .filter(|&k| !used[k] && close(pieces[k].start(), end));
+            let mut next = here.next()?;
+            for k in here {
+                if turn(k).total_cmp(&turn(next)).then(k.cmp(&next)).is_gt() {
+                    next = k;
+                }
+            }
             used[next] = true;
             let mut piece = pieces[next];
             piece.control_points_mut()[0] = end;
