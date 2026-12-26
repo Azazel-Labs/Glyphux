@@ -1,0 +1,103 @@
+name: Benchmarks
+
+# Glyphux against the other MSDF generators for Rust (fdsm, bymsdfgen, fontdf, msdf_font,
+# klyff_msdf) and msdfgen itself (C++): speed, and how much of each glyph comes out wrong. Run it
+# from the Actions tab or with `gh workflow run bench.yml`. The tables land in the run summary
+# and the raw numbers in the bench-* artifacts.
+#
+# Runs get different hardware, so compare times only within one job of one run. To check a
+# change against an older commit, pass it as `baseline` (`gh workflow run bench.yml -f
+# baseline=<sha>`): both commits then take turns in one process on one runner.
+
+on:
+  workflow_dispatch:
+    inputs:
+      budget:
+        description: "Seconds of timed rounds per font and task"
+        default: "3"
+      baseline:
+        description: "Optional commit or branch of Glyphux to bench alongside, on the same runner"
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # msdfgen v1.13.1
+  MSDFGEN_COMMIT: ec84cd53590bb114c5a7fa4fe7be5adafec6276a
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            os: ubuntu-latest
+          # Everything compiled for the runner's own processor (AVX2 and newer).
+          - name: x64-native
+            os: ubuntu-latest
+            rustflags: "-C target-cpu=native"
+            cxxflags: "-march=native"
+          - name: arm64
+            os: ubuntu-24.04-arm
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      CXXFLAGS: ${{ matrix.cxxflags }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history, so a short hash or a branch works as the baseline.
+          fetch-depth: ${{ inputs.baseline != '' && '0' || '1' }}
+      - uses: actions/checkout@v4
+        with:
+          repository: Chlumsky/msdfgen
+          ref: ${{ env.MSDFGEN_COMMIT }}
+          path: msdfgen
+      - run: rustup toolchain install --no-self-update
+      # Not for the native build: the next runner may have an older processor.
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.rustflags == ''
+        with:
+          workspaces: bench
+          key: ${{ matrix.name }}
+      - name: Baseline
+        if: inputs.baseline != ''
+        env:
+          BASE: ${{ inputs.baseline }}
+        run: |
+          rev=$(git rev-parse --verify --quiet "$BASE^{commit}" || git rev-parse --verify "origin/$BASE^{commit}")
+          git worktree add baseline "$rev"
+          # A different version, so Cargo can hold both copies of the crate in one build.
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' baseline/Cargo.toml)
+          sed -i "s/\"$version\"/\"0.0.0-base\"/" baseline/Cargo.toml
+          sed -i 's/^baseline = \[\]/baseline = ["dep:glyphux_base"]/' bench/Cargo.toml
+          sed -i '/^glyphux = /a glyphux_base = { package = "glyphux", path = "../baseline/crates/glyphux", optional = true }' bench/Cargo.toml
+          echo "FEATURES=--features baseline" >> "$GITHUB_ENV"
+          echo "Baseline: \`$(git -C baseline rev-parse --short HEAD)\` (\`$BASE\`), as \"Glyphux @ base\"" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        env:
+          MSDFGEN_DIR: ${{ github.workspace }}/msdfgen
+        run: cargo build --release --manifest-path bench/Cargo.toml $FEATURES
+      - name: Machine
+        run: |
+          {
+            echo "## ${{ matrix.name }}"
+            echo
+            echo "Runner: \`$(nproc)\` cores, $(lscpu | sed -n 's/^Model name: *//p' | head -1)"
+            echo "Commit: \`${GITHUB_SHA::7}\`, $(rustc --version), $(c++ --version | head -1)"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run
+        run: |
+          bench/target/release/glyphux-bench --budget "${{ inputs.budget || '3' }}" \
+            --json bench-results.json --markdown bench-results.md
+          cat bench-results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.name }}
+          path: bench-results.*

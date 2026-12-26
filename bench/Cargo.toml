@@ -1,0 +1,40 @@
+# Glyphux against the other MSDF generators for Rust, and against msdfgen itself. Run by
+# .github/workflows/bench.yml; its own workspace, so none of these crates reach Glyphux.
+[workspace]
+
+[package]
+name = "glyphux-bench"
+version = "0.0.0"
+edition = "2024"
+license = "MIT-0"
+publish = false
+
+[features]
+# Set by the workflow when it benches an older commit of Glyphux alongside this one.
+baseline = []
+
+[dependencies]
+glyphux = { path = "../crates/glyphux" }
+# The font reader that builds the outlines everybody shares, and the exact answer.
+ttf-parser = "0.25"
+
+# The contenders. Pinned, so a run says which versions it measured.
+bymsdfgen-core = { version = "=0.1.1", default-features = false } # no `parallel`: one thread, like the rest
+fdsm = "=0.8.0"
+fdsm-ttf-parser = "=0.2.0"
+fontdf = { version = "=0.1.0", features = ["skrifa"] }
+klyff_msdf = "=0.4.0"
+msdf_font = "=0.3.1"
+
+# What the contenders' interfaces take.
+image = { version = "0.25", default-features = false }
+nalgebra = "0.34"
+skrifa = "0.50"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"

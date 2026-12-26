@@ -265,6 +265,11 @@ this single-line shaping API.
 for the single-thread rows), same shapes, same "simple" edge coloring, best of several runs.
 glyphux side: `cargo bench -p glyphux`.</sub>
 
+Against the other Rust generators (fdsm, bymsdfgen, fontdf, msdf_font, klyff_msdf) as well as
+msdfgen: the [Benchmarks workflow](https://github.com/Azazel-Labs/Glyphux/actions/workflows/bench.yml)
+times them all on GitHub's x64 and ARM machines, and measures how much of each glyph comes out
+wrong. Its source is in [`bench/`](bench).
+
 Where the speed comes from (none of it changes results):
 * **Exact culling.** Each 8×8 tile computes provable upper bounds of the nearest distance per
   channel and drops edges that can't beat them; per texel, edges are rejected by bounding-box

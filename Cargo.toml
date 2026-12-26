@@ -10,8 +10,9 @@ members = [
     "examples/godot/addons/glyphux/rust",
 ]
 # Their own workspaces: the web demo is wasm32-only (its .cargo/config.toml sets the
-# target); the Unreal plugin's crate builds for Unreal with its own profile.
-exclude = ["examples/web-demo", "examples/unreal/Plugins/Glyphux/rust"]
+# target); the Unreal plugin's crate builds for Unreal with its own profile; the bench brings
+# in the libraries it compares Glyphux with.
+exclude = ["bench", "examples/web-demo", "examples/unreal/Plugins/Glyphux/rust"]
 
 [workspace.package]
 version = "0.18.0"
