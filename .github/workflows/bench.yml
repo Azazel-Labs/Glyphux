@@ -71,14 +71,15 @@ jobs:
           BASE: ${{ inputs.baseline }}
         run: |
           rev=$(git rev-parse --verify --quiet "$BASE^{commit}" || git rev-parse --verify "origin/$BASE^{commit}")
-          git worktree add baseline "$rev"
+          git worktree add ../baseline "$rev"
+          # Beside the checkout: inside it, Cargo takes the baseline for one of its members.
           # A different version, so Cargo can hold both copies of the crate in one build.
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' baseline/Cargo.toml)
-          sed -i "s/\"$version\"/\"0.0.0-base\"/" baseline/Cargo.toml
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' ../baseline/Cargo.toml)
+          sed -i "s/\"$version\"/\"0.0.0-base\"/" ../baseline/Cargo.toml
           sed -i 's/^baseline = \[\]/baseline = ["dep:glyphux_base"]/' bench/Cargo.toml
-          sed -i '/^glyphux = /a glyphux_base = { package = "glyphux", path = "../baseline/crates/glyphux", optional = true }' bench/Cargo.toml
+          sed -i '/^glyphux = /a glyphux_base = { package = "glyphux", path = "../../baseline/crates/glyphux", optional = true }' bench/Cargo.toml
           echo "FEATURES=--features baseline" >> "$GITHUB_ENV"
-          echo "Baseline: \`$(git -C baseline rev-parse --short HEAD)\` (\`$BASE\`), as \"Glyphux @ base\"" >> "$GITHUB_STEP_SUMMARY"
+          echo "Baseline: \`$(git -C ../baseline rev-parse --short HEAD)\` (\`$BASE\`), as \"Glyphux @ base\"" >> "$GITHUB_STEP_SUMMARY"
       - name: Build
         env:
           MSDFGEN_DIR: ${{ github.workspace }}/msdfgen
