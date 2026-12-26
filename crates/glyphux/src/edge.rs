@@ -407,61 +407,66 @@ impl Segment {
                 // A curve can still touch y at its max; the half-open rule excludes it anyway.
                 return;
             }
-            let mut ts = [0.0f64; 4];
-            let mut n = 0;
-            ts[n] = 0.0;
-            n += 1;
-            match *self {
-                Segment::Quadratic([a, b, c]) => {
-                    let den = a.y - 2.0 * b.y + c.y;
-                    if den != 0.0 {
-                        let t = (a.y - b.y) / den;
-                        if t > 0.0 && t < 1.0 {
-                            ts[n] = t;
-                            n += 1;
-                        }
-                    }
-                }
-                Segment::Cubic([a, b, c, d]) => {
-                    let a0 = b.y - a.y;
-                    let a1 = 2.0 * (c.y - b.y - a0);
-                    let a2 = d.y - 3.0 * c.y + 3.0 * b.y - a.y;
-                    let r = solve_quadratic(a2, a1, a0);
-                    let mut rs = [0.0; 2];
-                    let mut m = 0;
-                    for &t in r.as_slice() {
-                        if t > 0.0 && t < 1.0 {
-                            rs[m] = t;
-                            m += 1;
-                        }
-                    }
-                    if m == 2 && rs[0] > rs[1] {
-                        rs.swap(0, 1);
-                    }
-                    for &t in &rs[..m] {
+            self.curve_crossings(y, out);
+        }
+    }
+
+    /// [`Self::scanline_crossings`] of a curve that is known to reach `y`.
+    pub(crate) fn curve_crossings(&self, y: f64, out: &mut Vec<(f64, i32)>) {
+        let mut ts = [0.0f64; 4];
+        let mut n = 0;
+        ts[n] = 0.0;
+        n += 1;
+        match *self {
+            Segment::Quadratic([a, b, c]) => {
+                let den = a.y - 2.0 * b.y + c.y;
+                if den != 0.0 {
+                    let t = (a.y - b.y) / den;
+                    if t > 0.0 && t < 1.0 {
                         ts[n] = t;
                         n += 1;
                     }
                 }
-                Segment::Linear(_) => unreachable!(),
             }
-            ts[n] = 1.0;
-            n += 1;
-            for i in 0..n - 1 {
-                let (t0, t1) = (ts[i], ts[i + 1]);
-                if t1 <= t0 {
-                    continue;
+            Segment::Cubic([a, b, c, d]) => {
+                let a0 = b.y - a.y;
+                let a1 = 2.0 * (c.y - b.y - a0);
+                let a2 = d.y - 3.0 * c.y + 3.0 * b.y - a.y;
+                let r = solve_quadratic(a2, a1, a0);
+                let mut rs = [0.0; 2];
+                let mut m = 0;
+                for &t in r.as_slice() {
+                    if t > 0.0 && t < 1.0 {
+                        rs[m] = t;
+                        m += 1;
+                    }
                 }
-                let y0 = self.point(t0).y;
-                let y1 = self.point(t1).y;
-                if y0 == y1 {
-                    continue;
+                if m == 2 && rs[0] > rs[1] {
+                    rs.swap(0, 1);
                 }
-                let (ylo, yhi) = if y0 < y1 { (y0, y1) } else { (y1, y0) };
-                if y >= ylo && y < yhi {
-                    let t = solve_monotone(self, t0, t1, y0, y1, y);
-                    out.push((self.point(t).x, if y1 > y0 { 1 } else { -1 }));
+                for &t in &rs[..m] {
+                    ts[n] = t;
+                    n += 1;
                 }
+            }
+            Segment::Linear(_) => {}
+        }
+        ts[n] = 1.0;
+        n += 1;
+        for i in 0..n - 1 {
+            let (t0, t1) = (ts[i], ts[i + 1]);
+            if t1 <= t0 {
+                continue;
+            }
+            let y0 = self.point(t0).y;
+            let y1 = self.point(t1).y;
+            if y0 == y1 {
+                continue;
+            }
+            let (ylo, yhi) = if y0 < y1 { (y0, y1) } else { (y1, y0) };
+            if y >= ylo && y < yhi {
+                let t = solve_monotone(self, t0, t1, y0, y1, y);
+                out.push((self.point(t).x, if y1 > y0 { 1 } else { -1 }));
             }
         }
     }
@@ -657,14 +662,14 @@ pub(crate) fn solve_increasing(
     t
 }
 
-/// Safeguarded Newton iteration (Newton steps inside the shrinking bracket `[lo, hi]`, with
-/// `f(lo) < 0 < f(hi)`, bisection otherwise) for nearest-point parameters: stops as soon as a
-/// Newton step is below `T_TOL` (after applying it). At a distance minimum the squared distance is stationary, so
-/// an error `e` in the parameter only changes it by `O(e^2)`; with quadratic convergence the
-/// final step leaves an error far below that anyway. Saves the confirming iterations.
+/// Safeguarded Halley iteration for nearest-point parameters: `f` gives the function and its first
+/// two derivatives, `f(lo) < 0 < f(hi)`, and the steps stay inside the shrinking bracket
+/// `[lo, hi]`, which is halved when one doesn't. A step below `T_TOL` is the last: it triples the
+/// number of right digits (Newton's doubles them), and at a distance minimum the squared distance
+/// is stationary, so an error `e` in the parameter only changes it by `O(e^2)`.
 #[inline]
-pub(crate) fn rtsafe(f: &impl Fn(f64) -> (f64, f64), mut lo: f64, mut hi: f64, flo: f64, fhi: f64, start: f64) -> f64 {
-    const T_TOL: f64 = 1e-9;
+pub(crate) fn rtsafe(f: &impl Fn(f64) -> [f64; 3], mut lo: f64, mut hi: f64, flo: f64, fhi: f64, start: f64) -> f64 {
+    const T_TOL: f64 = 1e-4;
     let mut t = if start > lo && start < hi {
         start
     } else {
@@ -675,8 +680,8 @@ pub(crate) fn rtsafe(f: &impl Fn(f64) -> (f64, f64), mut lo: f64, mut hi: f64, f
     }
     let mut dxold = hi - lo;
     let mut dx = dxold;
-    let (mut ft, mut dft) = f(t);
     for _ in 0..100 {
+        let [ft, d1, d2] = f(t);
         if ft == 0.0 {
             return t;
         }
@@ -685,10 +690,11 @@ pub(crate) fn rtsafe(f: &impl Fn(f64) -> (f64, f64), mut lo: f64, mut hi: f64, f
         } else {
             hi = t;
         }
-        let nt = t - ft / dft;
-        let newton_ok = dft > 0.0 && nt > lo && nt < hi && (2.0 * ft).abs() <= (dxold * dft).abs();
+        let den = 2.0 * d1 * d1 - ft * d2;
+        let nt = t - 2.0 * ft * d1 / den;
+        let ok = (d1 > 0.0) & (den > 0.0) & (nt > lo) & (nt < hi) & ((2.0 * ft).abs() <= (dxold * d1).abs());
         dxold = dx;
-        if newton_ok {
+        if ok {
             dx = t - nt;
             t = nt;
             if dx.abs() <= T_TOL {
@@ -701,9 +707,6 @@ pub(crate) fn rtsafe(f: &impl Fn(f64) -> (f64, f64), mut lo: f64, mut hi: f64, f
                 return t;
             }
         }
-        let r = f(t);
-        ft = r.0;
-        dft = r.1;
     }
     t
 }
@@ -726,6 +729,8 @@ pub(crate) struct QuadData {
     unit1: Vec2,
     inv_len2_0: f64,
     inv_len2_1: f64,
+    /// The least value of f'(t) - cc in `[0, 1]` (see [`Self::signed_distance_warm`]).
+    slope_min: f64,
 }
 
 impl QuadData {
@@ -750,7 +755,14 @@ impl QuadData {
         // Below this ratio the cubic formula is used; beyond it the cubic term is numerically
         // irrelevant and the equation is solved as a quadratic.
         let cubic = ca != 0.0 && (cb / ca).abs() < 1e6;
+        // f' is a parabola that opens upward: least at its vertex, or at the end nearer to it.
+        let vertex = if ca > 0.0 {
+            (-cb / (3.0 * ca)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         QuadData {
+            slope_min: (3.0 * ca * vertex + 2.0 * cb) * vertex,
             ab,
             br,
             ca,
@@ -779,38 +791,46 @@ impl QuadData {
         let cd = qa.dot(self.ab);
         let ca3 = 3.0 * ca;
         let cb2 = 2.0 * cb;
-        let fd = |t: f64| (((ca * t + cb) * t + cc) * t + cd, (ca3 * t + cb2) * t + cc);
+        let fd = |t: f64| {
+            [
+                ((ca * t + cb) * t + cc) * t + cd,
+                (ca3 * t + cb2) * t + cc,
+                2.0 * ca3 * t + cb2,
+            ]
+        };
         let d0 = qa.length_squared();
         let d1 = (pts[2] - p).length_squared();
         let (mut best, mut best_t, mut best_kind) = if d1 < d0 { (d1, 1.0, 2u8) } else { (d0, 0.0, 0u8) };
         // Critical points of f split [0, 1] into intervals where f is monotone.
         let mut bp = [0.0f64; 4];
         let mut n = 1;
-        let crit = solve_quadratic(ca3, cb2, cc);
-        let (mut c0, mut c1) = (2.0, 2.0);
-        if crit.count >= 1 {
-            c0 = crit.roots[0];
-        }
-        if crit.count >= 2 {
-            c1 = crit.roots[1];
-            if c1 < c0 {
-                core::mem::swap(&mut c0, &mut c1);
+        if self.slope_min + cc < 0.0 {
+            let crit = solve_quadratic(ca3, cb2, cc);
+            let (mut c0, mut c1) = (2.0, 2.0);
+            if crit.count >= 1 {
+                c0 = crit.roots[0];
             }
-        }
-        if c0 > 0.0 && c0 < 1.0 {
-            bp[n] = c0;
-            n += 1;
-        }
-        if c1 > 0.0 && c1 < 1.0 && c1 != c0 {
-            bp[n] = c1;
-            n += 1;
+            if crit.count >= 2 {
+                c1 = crit.roots[1];
+                if c1 < c0 {
+                    core::mem::swap(&mut c0, &mut c1);
+                }
+            }
+            if c0 > 0.0 && c0 < 1.0 {
+                bp[n] = c0;
+                n += 1;
+            }
+            if c1 > 0.0 && c1 < 1.0 && c1 != c0 {
+                bp[n] = c1;
+                n += 1;
+            }
         }
         bp[n] = 1.0;
         n += 1;
         let mut flo = cd;
         for k in 0..n - 1 {
             let (lo, hi) = (bp[k], bp[k + 1]);
-            let fhi = if k + 2 == n { ((ca + cb) + cc) + cd } else { fd(hi).0 };
+            let fhi = if k + 2 == n { ((ca + cb) + cc) + cd } else { fd(hi)[0] };
             if flo < 0.0 && fhi > 0.0 {
                 let t = rtsafe(&fd, lo, hi, flo, fhi, *hint);
                 if t > 0.0 && t < 1.0 {
@@ -967,8 +987,8 @@ impl QuadData {
 
 /// Maximum number of samples used to bracket the nearest point on a cubic curve.
 pub(crate) const CUBIC_MAX_SAMPLES: usize = 25;
-/// Maximum tangent turning (radians) between consecutive samples.
-const CUBIC_SAMPLE_TURN: f64 = core::f64::consts::PI / 6.0;
+/// The tangent of how far the curve may turn between consecutive samples (30 degrees).
+const CUBIC_SAMPLE_TURN_TAN: f64 = 0.577_350_269_189_625_8;
 /// Maximum parameter gap between consecutive samples.
 const CUBIC_SAMPLE_GAP: f64 = 0.25;
 
@@ -1118,35 +1138,21 @@ impl CubicData {
             start: p0,
             end: p3,
         };
-        // Choose sample parameters by accumulated tangent turning on a fine grid.
-        const GRID: usize = 128;
+        // Choose sample parameters by how far the tangent has turned since the last, on a fine grid.
+        const GRID: usize = 64;
         let mut ts = Vec::with_capacity(CUBIC_MAX_SAMPLES);
         ts.push(0.0);
-        let mut prev_angle: Option<f64> = None;
-        let mut turn = 0.0;
-        let mut last_t = 0.0;
+        let mut last = (0.0, d.d1(0.0));
         for k in 1..GRID {
             let t = k as f64 / GRID as f64;
             let der = d.d1(t);
-            if !der.is_zero() {
-                let ang = der.y.atan2(der.x);
-                if let Some(pa) = prev_angle {
-                    let mut da = ang - pa;
-                    while da > core::f64::consts::PI {
-                        da -= core::f64::consts::TAU;
-                    }
-                    while da < -core::f64::consts::PI {
-                        da += core::f64::consts::TAU;
-                    }
-                    turn += da.abs();
-                }
-                prev_angle = Some(ang);
+            if last.1.is_zero() {
+                last.1 = der;
             }
-            if (turn >= CUBIC_SAMPLE_TURN || t - last_t >= CUBIC_SAMPLE_GAP - 1e-12) && ts.len() < CUBIC_MAX_SAMPLES - 1
-            {
+            let turned = last.1.cross(der).abs() >= CUBIC_SAMPLE_TURN_TAN * last.1.dot(der);
+            if (turned || t - last.0 >= CUBIC_SAMPLE_GAP) && !der.is_zero() && ts.len() < CUBIC_MAX_SAMPLES - 1 {
                 ts.push(t);
-                last_t = t;
-                turn = 0.0;
+                last = (t, der);
             }
         }
         ts.push(1.0);
@@ -1217,7 +1223,7 @@ impl CubicData {
     fn solve_piece(
         &self,
         p: Vec2,
-        fd: &impl Fn(f64) -> (f64, f64),
+        fd: &impl Fn(f64) -> [f64; 3],
         bern: &mut [f64; 6],
         a: f64,
         b: f64,
@@ -1226,20 +1232,25 @@ impl CubicData {
         hint: &mut f64,
         st: &mut Search,
     ) -> bool {
-        let fa = fd(a).0;
-        let fb = fd(b).0;
+        let fa = fd(a)[0];
+        let fb = fd(b)[0];
         bern[0] = fa;
         bern[5] = fb;
-        let mut changes = 0;
-        let mut prev = 0.0f64;
-        for &v in bern.iter() {
-            if v != 0.0 {
-                if prev != 0.0 && (v > 0.0) != (prev > 0.0) {
-                    changes += 1;
+        // Bit j: coefficient j is above, or below, zero. Any that is zero takes the sign before it.
+        let (mut above, mut below) = (0u32, 0u32);
+        for (j, &v) in bern.iter().enumerate() {
+            above |= u32::from(v > 0.0) << j;
+            below |= u32::from(v < 0.0) << j;
+        }
+        if above | below != 0x3f {
+            for j in 1..6 {
+                if (above | below) & 1 << j == 0 {
+                    above |= (above >> (j - 1) & 1) << j;
+                    below |= (below >> (j - 1) & 1) << j;
                 }
-                prev = v;
             }
         }
+        let changes = ((above & below >> 1 | below & above >> 1) & 0x1f).count_ones();
         if changes == 0 {
             return false;
         }
@@ -1249,7 +1260,7 @@ impl CubicData {
         // Exactly one root inside: a minimum if f goes from negative to positive (the last
         // non-zero coefficient is positive). Note f(a) or f(b) may be exactly zero, e.g. at
         // an end with a vanishing derivative (coincident control points).
-        if prev > 0.0 {
+        if above & 0x20 != 0 {
             let start = if *hint > a && *hint < b {
                 *hint
             } else {
@@ -1282,7 +1293,7 @@ impl CubicData {
         &self,
         p: Vec2,
         coef: &[f64; 6],
-        fd: &impl Fn(f64) -> (f64, f64),
+        fd: &impl Fn(f64) -> [f64; 3],
         a: f64,
         b: f64,
         pa: Vec2,
@@ -1392,9 +1403,9 @@ impl CubicData {
         let coef = [c0, c1, c2, self.k3, self.k4, self.k5];
         let f = |t: f64| ((((coef[5] * t + coef[4]) * t + coef[3]) * t + coef[2]) * t + coef[1]) * t + coef[0];
         let fd = |t: f64| {
-            let v = f(t);
-            let dv = (((5.0 * coef[5] * t + 4.0 * coef[4]) * t + 3.0 * coef[3]) * t + 2.0 * coef[2]) * t + coef[1];
-            (v, dv)
+            let d1 = (((5.0 * coef[5] * t + 4.0 * coef[4]) * t + 3.0 * coef[3]) * t + 2.0 * coef[2]) * t + coef[1];
+            let d2 = ((20.0 * coef[5] * t + 12.0 * coef[4]) * t + 6.0 * coef[3]) * t + 2.0 * coef[2];
+            [f(t), d1, d2]
         };
         let mut st = Search {
             best,

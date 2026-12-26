@@ -233,7 +233,13 @@ impl PreparedShape {
     pub fn scanline(&self, y: f64, out: &mut Vec<(f64, i32)>) {
         out.clear();
         for e in &self.edges {
-            e.segment().scanline_crossings(y, out);
+            if y < e.bmin.y || y >= e.bmax.y {
+                continue;
+            }
+            match e.geom {
+                GeomData::Line(_) => e.segment().scanline_crossings(y, out),
+                _ => e.segment().curve_crossings(y, out),
+            }
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
     }

@@ -417,7 +417,8 @@ impl<'a> Corrector<'a> {
                 let ty = if inverse_y { r } else { h - 1 - r };
                 let dirs = &dirs[(r * w) as usize..((r + 1) * w) as usize];
                 // Exact distances are sampled within a texel of the examined texel: restrict
-                // the evaluator to each run of texels (plus that margin) that needs it.
+                // the evaluator to each run of texels (plus that margin) that needs it. Not
+                // worth it for the few texels that are flagged.
                 const RUN: i64 = 8;
                 let mut tile_end = 0;
                 for x in 0..w {
@@ -425,7 +426,7 @@ impl<'a> Corrector<'a> {
                     if !examine(flags, d) {
                         continue;
                     }
-                    if x >= tile_end {
+                    if !only_flagged && x >= tile_end {
                         tile_end = (x + RUN).min(w);
                         let a = proj.unproject(Vec2::new(x as f64 - 0.5, ty as f64 - 0.5));
                         let b = proj.unproject(Vec2::new(tile_end as f64 + 0.5, ty as f64 + 1.5));
