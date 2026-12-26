@@ -11,7 +11,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use glyphux_gpu::glyphux::io::font::{Font, FontScaling};
-use glyphux_gpu::{AtlasConfig, AtlasFormat, FieldKind, Generator, GlyphAtlas, GlyphKey};
+use glyphux_gpu::{AtlasConfig, Generator, GlyphAtlas, GlyphKey};
 
 /// Fills an empty atlas with `chars` displayed at `px` with effects reaching `reach` pixels.
 /// With detail probes, until they have all reported and every glyph is at its final level.
@@ -57,6 +57,7 @@ fn main() {
         size: base.size,
         layers: base.layers,
         generator: base.generator,
+        detail_probe: false,
         ..AtlasConfig::single_channel()
     };
     let atlases = [
@@ -68,15 +69,23 @@ fn main() {
                 ..base.clone()
             },
         ),
+        ("R8 SDF, as many texels", one_channel.clone()),
         (
-            "R8 SDF, as many texels",
+            "R8 SDF, as many texels, with detail probes",
             AtlasConfig {
-                format: AtlasFormat::R8Unorm,
-                kind: FieldKind::SDF,
-                ..base.clone()
+                detail_probe: true,
+                ..one_channel.clone()
             },
         ),
-        ("R8 SDF, twice the texels per em", one_channel),
+        (
+            "R8 SDF, twice the texels per em",
+            AtlasConfig {
+                min_level: 64,
+                max_level: 256,
+                magnification: 1.0,
+                ..one_channel
+            },
+        ),
     ];
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/web-demo/assets/");
     for (file, chars) in [
@@ -97,7 +106,7 @@ fn main() {
             (128.0, 0.0, "128 px"),
             (64.0, 8.0, "64 px with an 8 px glow"),
         ] {
-            let mut best = [(Duration::MAX, 0u64); 4];
+            let mut best = [(Duration::MAX, 0u64); 5];
             for _ in 0..rounds {
                 for (b, (_, config)) in best.iter_mut().zip(&atlases) {
                     let (time, bytes) = fill(config, &font, &chars, px, reach);

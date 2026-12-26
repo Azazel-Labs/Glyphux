@@ -30,7 +30,7 @@ struct Instance {
     @location(1) uv: vec4<f32>,
     // Fill color (straight alpha).
     @location(2) color: vec4<f32>,
-    // Outline color (straight alpha; MTSDF atlases only).
+    // Outline color (straight alpha; MTSDF and SDF atlases only).
     @location(3) outline: vec4<f32>,
     // x: weight (pixels added to the distance: > 0 bolder), y: outline width in pixels,
     // z: glow radius in pixels, w: the glyph's distance range in texels (0: the atlas').

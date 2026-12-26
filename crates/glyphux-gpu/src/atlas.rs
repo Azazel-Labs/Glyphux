@@ -162,8 +162,8 @@ pub enum AtlasFormat {
     Rgba16Float,
     Rgba32Float,
     /// One channel, a quarter of `Rgba8Unorm`'s memory per texel, for the single channel
-    /// kinds ([`FieldKind::SDF`] and [`FieldKind::PSDF`]). A plain distance rounds corners off
-    /// at about a texel, so it wants more texels per em: see [`AtlasConfig::single_channel`].
+    /// kinds ([`FieldKind::SDF`] and [`FieldKind::PSDF`]), which round corners off: see
+    /// [`AtlasConfig::single_channel`].
     R8Unorm,
 }
 
@@ -877,18 +877,17 @@ impl std::fmt::Display for AtlasConfigError {
 impl std::error::Error for AtlasConfigError {}
 
 impl AtlasConfig {
-    /// An atlas of plain distance fields in one channel ([`AtlasFormat::R8Unorm`]), with twice
-    /// the default's texels per em at every size: about as accurate as the default, in less
-    /// memory (a quarter per texel, but more texels per glyph). It never magnifies a field up
-    /// to 256 pixels per em, so it needs no detail probes. The same range in texels covers half
-    /// as much of the em, so glows and outlines need wider range tiers sooner.
+    /// An atlas of plain distance fields in one channel ([`AtlasFormat::R8Unorm`]), for when
+    /// memory is tight: a quarter of the default's, and glyphs take a third to half of the time
+    /// on the CPU. Corners come out rounder (at 32 texels per em, 2 to 3 times as much of the
+    /// glyphs' area is drawn wrong). Outlines, glows and shadows work as with the default.
+    ///
+    /// Twice the texels per em (`min_level: 64, max_level: 256, magnification: 1.0`) are about
+    /// as accurate as the default, but then hardly smaller.
     pub fn single_channel() -> Self {
         AtlasConfig {
             format: AtlasFormat::R8Unorm,
             kind: FieldKind::SDF,
-            min_level: 64,
-            max_level: 256,
-            magnification: 1.0,
             ..AtlasConfig::default()
         }
     }

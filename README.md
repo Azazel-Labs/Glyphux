@@ -214,6 +214,9 @@ least recently used layer not needed in the current frame is cleared and reused.
 the array preserves existing glyphs. Glyphs with a wide glow or shadow get a
 field with a wider distance range, so effects never clip.
 
+Where memory is tight, `AtlasConfig::single_channel()` keeps one plain distance per texel
+instead (R8): a quarter of the memory, with rounder corners.
+
 ### Shaping
 
 ![Characters becoming glyphs: Latin with a contextual arrow, and right-to-left Arabic](docs/figures/shaping.svg)

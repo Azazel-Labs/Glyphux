@@ -16,7 +16,7 @@ pub struct GlyphInstance {
     pub uv: [f32; 4],
     /// Fill color, straight alpha (linear if the target is sRGB).
     pub color: [f32; 4],
-    /// Outline color, straight alpha (MTSDF atlases only).
+    /// Outline color, straight alpha (MTSDF and SDF atlases only).
     pub outline: [f32; 4],
     /// x: weight in pixels (> 0 bolder, < 0 thinner); y: outline width in pixels; z: glow
     /// radius in pixels (outline and glow reach at most half the distance range on screen:

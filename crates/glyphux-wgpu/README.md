@@ -226,6 +226,12 @@ queue.submit([encoder.finish()]);
   placements; `allocated_page_count()` reports full GPU pages. At the cap, the least recently used
   layer not used in the current frame is recycled. `texel_budget` caps the generation per
   flush (requests over it reuse another cached level of the glyph and are generated later).
+* **Memory.** `AtlasConfig::single_channel()` stores one plain distance per texel (`R8Unorm`)
+  instead of four values: about a quarter of the memory, and on the CPU a third to half of
+  the time per glyph. Corners come out rounder, and 2 to 3 times as much of a glyph's area is
+  drawn wrong at 32 texels per em. Outlines, glows and shadows work as usual. Compute passes
+  can write it only on a device created with `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`;
+  elsewhere, as in browsers, set `generator: Generator::Cpu`.
 * **Your own cache.** `AtlasTexture` is the texture and its passes alone: `GlyphAtlas` is
   glyphux-gpu's cache plus one. Keep the cache yourself and flush it with
   `texture.flush(&mut cache, &device, &mut encoder)` to choose between backends at run time,
