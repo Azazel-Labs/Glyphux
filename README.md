@@ -268,7 +268,10 @@ glyphux side: `cargo bench -p glyphux`.</sub>
 Against the other Rust generators (fdsm, bymsdfgen, fontdf, msdf_font, klyff_msdf) as well as
 msdfgen: the [Benchmarks workflow](https://github.com/Azazel-Labs/Glyphux/actions/workflows/bench.yml)
 times them all on GitHub's x64 and ARM machines, and measures how much of each glyph comes out
-wrong. Its source is in [`bench/`](bench).
+wrong. [For 0.19.0](https://github.com/Azazel-Labs/Glyphux/actions/runs/52011366147), glyphux was the
+fastest in every test. From the font to a 32 px MSDF on one thread it was 1.1 to 2.6× as fast as
+the runner-up, klyff_msdf, which draws over 5 times as much of each glyph wrong, and 3.7 to 9.6×
+as fast as msdfgen. The benchmark's source is in [`bench/`](bench).
 
 Where the speed comes from (none of it changes results):
 * **Exact culling.** Each 8×8 tile computes provable upper bounds of the nearest distance per
@@ -277,17 +280,18 @@ Where the speed comes from (none of it changes results):
   full distance evaluation (msdfgen evaluates every edge).
 * **Spatial coherence.** The nearest edges of the previous texel are evaluated first so the
   bounds are tight immediately; texels are visited in serpentine order. Curve kernels start
-  Newton at the parameter found for the previous texel.
+  at the parameter found for the previous texel.
 * **Lean distance kernels.** Precomputed per-edge data (reciprocal lengths for lines, power-basis
   coefficients for quadratics; for cubics the Bernstein coefficients of the point-independent
   parts of the distance derivative on every sample interval, so a query needs 12 multiply-adds
   per interval instead of a basis conversion). No allocation or large stack initialization per
-  call; Newton stops once its step is below 1e-9 (the squared distance is stationary there).
+  call; Halley's method, which triples the right digits with every step, stops after a step below
+  1e-4 (the squared distance is stationary there).
 * **Vectorized error correction.** Exact, conservative prefilters run over the whole field as
   flat, branchless structure-of-arrays loops that the compiler vectorizes (build with
   `-C target-cpu=native` to let it use AVX2 and wider). Each texel pair and 2×2 cell is tested
-  once for channel crossings, and the scalar artifact tests only visit the few neighbor
-  directions and channel pairs that pass. Edge protection likewise only looks at pairs near
+  once for channel crossings and for a slope that an artifact could hide in, and the scalar artifact
+  tests only visit the few neighbor directions and channel pairs that pass. Edge protection likewise only looks at pairs near
   the edge where a channel crosses zero. The exact-distance check only revisits texels the
   base scan flagged, so msdfgen's default "auto" mode costs almost nothing extra.
 * **Built-in threading** across rows of large outputs and a `par_map` helper for atlases.
