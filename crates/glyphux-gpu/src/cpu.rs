@@ -15,12 +15,13 @@ pub(crate) fn generate_texels(
     width: u32,
     height: u32,
     cfg: &AtlasConfig,
+    overlap: bool,
 ) -> Vec<u8> {
     // One thread per glyph: the workers already run glyphs side by side, and wasm32 has no
     // threads to spawn.
     let config = GeneratorConfig::default()
         .with_threads(1)
-        .with_overlap_support(cfg.overlap_support)
+        .with_overlap_support(overlap)
         .with_error_correction(cfg.error_correction)
         .with_sign_correction(cfg.sign_correction);
     let values = field_values(shape, transform, width, height, cfg.kind, &config);

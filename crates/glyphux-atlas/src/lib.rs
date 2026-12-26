@@ -29,8 +29,9 @@ pub use pack::DimensionsConstraint;
 use glyphux::io::font::{Font, FontError, FontScaling};
 use glyphux::io::image::{ImageFormat, save};
 use glyphux::{
-    Bitmap, Bounds, ColoringStrategy, DEFAULT_ANGLE_THRESHOLD, FillRule, GeneratorConfig, Projection, Range, Shape,
-    Transform, Vec2, edge_coloring, generate_msdf, generate_mtsdf, generate_psdf, generate_sdf, io, par_map, rasterize,
+    Bitmap, Bounds, ColoringStrategy, DEFAULT_ANGLE_THRESHOLD, FillRule, GeneratorConfig, Overlaps, Projection, Range,
+    Shape, Transform, Vec2, edge_coloring, generate_msdf, generate_mtsdf, generate_psdf, generate_sdf, io, par_map,
+    rasterize,
 };
 
 /// Kind of atlas image.
@@ -133,6 +134,9 @@ pub struct GlyphGeometry {
     pub codepoint: Option<u32>,
     /// Normalized, oriented and colored outline, in ems times `font_scale`.
     pub shape: Shape,
+    /// Whether the outline's contours may overlap: if so, the generator's overlap support is
+    /// used (unless [`AtlasConfig::generator`] turns it off).
+    pub overlaps: Overlaps,
     pub bounds: Bounds,
     pub advance: f64,
 }
@@ -233,10 +237,14 @@ impl FontGeometry {
                 }
             }
             shape.normalize();
-            if opts.resolve_overlaps && shape.resolve_overlaps(FillRule::NonZero) {
-                shape.normalize();
+            let mut overlaps = Overlaps::Kept;
+            if opts.resolve_overlaps {
+                overlaps = shape.merge_overlaps(FillRule::NonZero);
+                if overlaps == Overlaps::Merged {
+                    shape.normalize();
+                }
             }
-            if opts.orient || opts.resolve_overlaps {
+            if overlaps.remain() && (opts.orient || opts.resolve_overlaps) {
                 shape.orient_contours(FillRule::NonZero);
             }
             edge_coloring(&mut shape, opts.coloring, opts.angle_threshold, opts.seed);
@@ -245,6 +253,7 @@ impl FontGeometry {
                 glyph_index: gid,
                 codepoint: cp,
                 shape,
+                overlaps,
                 bounds,
                 advance: g.advance * k,
             }
@@ -731,6 +740,8 @@ fn tile<const N: usize>(
 ) -> Bitmap<N> {
     let (w, h) = (p.rect.w, p.rect.h);
     let t = &p.transform;
+    // Overlap support costs time, and does nothing for contours that don't overlap.
+    let generator = &generator.with_overlap_support(generator.overlap_support && g.overlaps.remain());
     // Single-channel results in an `N`-channel tile (moved as is when `N` is 1).
     let widen = |b: Bitmap<1>| {
         if N == 1 {
@@ -824,6 +835,7 @@ mod tests {
                 glyph_index: i as u16,
                 codepoint: Some(65 + i as u32),
                 shape,
+                overlaps: Overlaps::None,
                 bounds,
                 advance: 1.0,
             });
@@ -832,6 +844,7 @@ mod tests {
             glyph_index: 9,
             codepoint: Some(32),
             shape: Shape::new(),
+            overlaps: Overlaps::None,
             bounds: Bounds::EMPTY,
             advance: 0.3,
         });

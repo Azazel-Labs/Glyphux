@@ -14,19 +14,45 @@ use crate::shape::{Contour, FillRule, Shape};
 /// Recursion limit of the intersection search (each level halves a curve).
 const MAX_DEPTH: u32 = 48;
 
+/// What [`Shape::merge_overlaps`] made of a shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlaps {
+    /// There were none: the shape is unchanged, and already oriented (the fill on the right of
+    /// every contour).
+    None,
+    /// The contours are now the outline of what they filled, oriented the same way.
+    Merged,
+    /// The shape is unchanged, and some of its contours may overlap: their pieces didn't link
+    /// up. Generate its field with [`overlap_support`](crate::GeneratorConfig::overlap_support).
+    Kept,
+}
+
+impl Overlaps {
+    /// Whether contours may still overlap. If not, the shape needs neither
+    /// [`Shape::orient_contours`] nor the generator's overlap support, which takes time.
+    pub fn remain(self) -> bool {
+        self == Self::Kept
+    }
+}
+
 impl Shape {
+    /// [`Shape::merge_overlaps`], returning whether the shape changed.
+    pub fn resolve_overlaps(&mut self, fill_rule: FillRule) -> bool {
+        self.merge_overlaps(fill_rule) == Overlaps::Merged
+    }
+
     /// Replaces the contours with the outline of the region they fill under `fill_rule`:
     /// edges are split where contours cross, the pieces that don't separate filled from
     /// empty space are dropped, and the rest are linked into new contours, each with the
-    /// fill on its right (this crate's orientation). Returns whether the shape changed.
+    /// fill on its right (this crate's orientation).
     ///
     /// Shapes whose contours neither cross nor cover each other are left as they are, and so
     /// is any shape whose pieces don't link up into closed contours. Edge colors are reset:
     /// color the edges afterwards.
-    pub fn resolve_overlaps(&mut self, fill_rule: FillRule) -> bool {
+    pub fn merge_overlaps(&mut self, fill_rule: FillRule) -> Overlaps {
         let bounds = self.bounds();
         if bounds.is_empty() {
-            return false;
+            return Overlaps::None;
         }
         let scale = bounds.width().max(bounds.height()).max(1e-300);
         // How flat a curve must be to stand for its chord, and how close points must be to
@@ -62,8 +88,9 @@ impl Shape {
                     0,
                     &mut hits,
                 );
-                for &(s, t) in &hits {
+                for &hit in &hits {
                     let (a, b) = (&segments[i].1, &segments[j].1);
+                    let (s, t) = polish(a, b, hit);
                     // A crossing at a segment's end needs no cut there (contours meet at
                     // their vertices, and consecutive edges at their shared one), and the
                     // other segment is cut at that vertex.
@@ -149,13 +176,15 @@ impl Shape {
                 let (mut from, mut from_at) = (0.0, s.start());
                 for &(t, at) in ts.iter().chain(std::iter::once(&(1.0, s.end()))) {
                     let mut piece = sub_segment(&s, from, t);
+                    // Before its ends move to the shared crossings: that can carry its middle
+                    // farther from the shape's edge than `classify` looks to either side.
+                    let side = classify(&piece);
                     let pts = piece.control_points_mut();
                     let n = pts.len();
                     (pts[0], pts[n - 1]) = (from_at, at);
                     (from, from_at) = (t, at);
-                    match classify(&piece) {
+                    match side {
                         Some(flip) => {
-                            let mut piece = piece;
                             if flip {
                                 piece.reverse();
                             }
@@ -168,14 +197,14 @@ impl Shape {
             }
         }
         if !changed {
-            return false;
+            return Overlaps::None;
         }
         dedup_pieces(&mut pieces, same);
         let Some(contours) = link(pieces, same) else {
-            return false;
+            return Overlaps::Kept;
         };
         self.contours = contours;
-        true
+        Overlaps::Merged
     }
 }
 
@@ -268,6 +297,42 @@ fn chords(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> Option<(f64, f64)> {
     const SLACK: f64 = 1e-9;
     ((-SLACK..=1.0 + SLACK).contains(&s) && (-SLACK..=1.0 + SLACK).contains(&t))
         .then(|| (s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)))
+}
+
+/// The derivative of `s` by its parameter, at `t`.
+fn velocity(s: &Segment, t: f64) -> Vec2 {
+    let u = 1.0 - t;
+    match s.control_points() {
+        [a, b] => *b - *a,
+        [a, b, c] => ((*b - *a) * u + (*c - *b) * t) * 2.0,
+        [a, b, c, d] => ((*b - *a) * (u * u) + (*c - *b) * (2.0 * u * t) + (*d - *c) * (t * t)) * 3.0,
+        _ => Vec2::ZERO,
+    }
+}
+
+/// Newton's method on a crossing of `a` and `b` that [`intersect`] found. Their chords give
+/// its place, but not quite its parameters: a flat curve whose control points aren't evenly
+/// spaced doesn't move along its chord at an even speed.
+fn polish(a: &Segment, b: &Segment, (mut s, mut t): (f64, f64)) -> (f64, f64) {
+    let mut gap = b.point(t) - a.point(s);
+    for _ in 0..16 {
+        let (da, db) = (velocity(a, s), velocity(b, t));
+        let den = da.cross(db);
+        if den == 0.0 {
+            break;
+        }
+        let next = (
+            (s + gap.cross(db) / den).clamp(0.0, 1.0),
+            (t + gap.cross(da) / den).clamp(0.0, 1.0),
+        );
+        let next_gap = b.point(next.1) - a.point(next.0);
+        // Also false for NaN (curves that all but coincide).
+        if !(next_gap.length() < gap.length()) {
+            break;
+        }
+        ((s, t), gap) = (next, next_gap);
+    }
+    (s, t)
 }
 
 /// The part of `s` from `t0` to `t1`.

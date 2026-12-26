@@ -293,9 +293,10 @@ Where the speed comes from (none of it changes results):
 * **Built-in threading** across rows of large outputs and a `par_map` helper for atlases.
 
 **Stronger:** exactness and robustness.
-* *Bit-identical to msdfgen* for TrueType fonts in all four modes and all error-correction
-  modes when given the same colored shape (3 fonts × 94 glyphs × 4 modes, ~6 M values,
-  0 differences; CFF fonts within 2.4e-7).
+* *The same output as msdfgen, almost to the last bit*, when given the same colored shape:
+  3 TrueType fonts × 94 glyphs × 4 modes gave no difference in ~6 M values (CFF fonts within
+  2.4e-7). The larger set of glyphs in the [benchmark](bench) does find a few texels that
+  differ, in under 0.01% of the values.
 * *Exact cubic distance.* msdfgen finds the nearest point on a cubic with a few Newton
   iterations from fixed starts, which can miss tight curves. glyphux isolates the roots of the
   distance derivative in Bernstein form (Descartes' rule of signs) with rigorous pruning
@@ -508,7 +509,8 @@ glyphux::io::save_png(&msdf, "a.png")?;
   separate, overlapping contours; the overlapping contour combiner handles them except next
   to the points where contours cross, where it leaves specks inside the fill. Call it after
   `normalize` and before coloring. glyphux-gpu's atlas does
-  (`AtlasConfig::resolve_overlaps`).
+  (`AtlasConfig::resolve_overlaps`). `Shape::merge_overlaps` does the same and says whether
+  overlaps may be left: if not, turn `overlap_support` off, which saves time.
 * Coordinates are y-up; set `shape.inverse_y_axis` for y-down data (SVG loading does this).
   `Bitmap` rows are stored top-to-bottom (image order); `save_fl32` writes msdfgen's bottom-up layout.
 * `Transform::autoframe(bounds, w, h, px_range)` mirrors msdfgen's `-autoframe`.

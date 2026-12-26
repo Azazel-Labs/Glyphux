@@ -10,7 +10,7 @@ use glyphux::io::font::{Font, FontScaling};
 use glyphux::io::image::{ImageFormat, save};
 use glyphux::io::svg::SvgPathSelection;
 use glyphux::{
-    Bitmap, EdgeColor, FillRule, GeneratorConfig, PreparedShape, Projection, Range, Shape, Transform, Vec2,
+    Bitmap, EdgeColor, FillRule, GeneratorConfig, Overlaps, PreparedShape, Projection, Range, Shape, Transform, Vec2,
     edge_coloring, generate_msdf_prepared, generate_mtsdf_prepared, generate_psdf_prepared, generate_sdf_prepared, io,
     render_sdf, render_sdf_multi,
 };
@@ -344,14 +344,18 @@ fn run(cli: &Cli) {
     // where they cross: replace them with the outline of their union. That orients the
     // contours and resets the edge colors, so not when either is to be kept.
     let rule = if is_svg { FillRule::NonZero } else { fill_rule };
-    if !cli.nopreprocess && !cli.noorient && !cli.reverseorder && !skip_coloring && shape.resolve_overlaps(rule) {
-        shape.normalize();
+    let mut overlaps = Overlaps::Kept;
+    if !cli.nopreprocess && !cli.noorient && !cli.reverseorder && !skip_coloring {
+        overlaps = shape.merge_overlaps(rule);
+        if overlaps == Overlaps::Merged {
+            shape.normalize();
+        }
     }
     if cli.reverseorder {
         for c in &mut shape.contours {
             c.reverse();
         }
-    } else if !cli.noorient {
+    } else if !cli.noorient && overlaps.remain() {
         shape.orient_contours(rule);
     }
     if cli.yflip {
@@ -444,7 +448,8 @@ fn run(cli: &Cli) {
     }
     let mut config = GeneratorConfig::default()
         .with_threads(cli.threads)
-        .with_overlap_support(!cli.nooverlap);
+        // It costs time, and does nothing for contours that don't overlap.
+        .with_overlap_support(!cli.nooverlap && overlaps.remain());
     cli.errorcorrection.apply(&mut config.error_correction);
     if let Some(r) = cli.errordeviationratio {
         config.error_correction.min_deviation_ratio = r;

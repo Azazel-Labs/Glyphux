@@ -60,6 +60,7 @@ pub use generate::{
 };
 pub use math::{Point2, Vec2, median};
 pub use render::{rasterize, render_sdf, render_sdf_multi};
+pub use resolve::Overlaps;
 pub use shape::{Bounds, Contour, FillRule, Shape, ShapeError};
 pub use transform::{DistanceMapping, Projection, Range, Transform};
 

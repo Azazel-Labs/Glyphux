@@ -96,16 +96,14 @@ impl OpenFont for FontJob {
         Box::new(|c, px| {
             let mut shape = self.0.glyph(c).ok()?.shape;
             shape.normalize();
-            if shape.resolve_overlaps(FillRule::NonZero) {
-                shape.normalize();
-            }
-            shape.orient_contours(FillRule::NonZero);
+            let overlap = merge_overlaps(&mut shape);
             lib::edge_coloring(&mut shape, ColoringStrategy::InkTrap, DEFAULT_ANGLE_THRESHOLD, 0);
             let b = shape.bounds();
             let grid = Grid::around([b.left, b.bottom, b.right, b.top], px);
             let mut out = Bitmap::<3>::new(grid.w as u32, grid.h as u32);
             let config = GeneratorConfig::default()
                 .with_threads(1)
+                .with_overlap_support(overlap)
                 .with_sign_correction(Some(FillRule::NonZero));
             lib::generate_msdf(&mut out, &shape, &transform(&grid), &config);
             Some(Field::new(&grid, out.to_u8(), true))

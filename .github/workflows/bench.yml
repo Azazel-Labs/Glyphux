@@ -78,7 +78,8 @@ jobs:
           sed -i "s/\"$version\"/\"0.0.0-base\"/" ../baseline/Cargo.toml
           sed -i 's/^baseline = \[\]/baseline = ["dep:glyphux_base"]/' bench/Cargo.toml
           sed -i '/^glyphux = /a glyphux_base = { package = "glyphux", path = "../../baseline/crates/glyphux", optional = true }' bench/Cargo.toml
-          echo "FEATURES=--features baseline" >> "$GITHUB_ENV"
+          merges=$(grep -q 'fn merge_overlaps' ../baseline/crates/glyphux/src/resolve.rs && echo ,baseline-merges || true)
+          echo "FEATURES=--features baseline$merges" >> "$GITHUB_ENV"
           echo "Baseline: \`$(git -C ../baseline rev-parse --short HEAD)\` (\`$BASE\`), as \"Glyphux @ base\"" >> "$GITHUB_STEP_SUMMARY"
       - name: Build
         env:

@@ -346,6 +346,83 @@ fn variable_font_glyphs() {
     );
 }
 
+/// Every glyph of a variable font at several weights, and of fonts whose strokes overlap
+/// (kanji, whose straight strokes are curves with unevenly spaced control points): the overlaps
+/// merge (none are given up on), the outline still fills what the glyph did, and nothing is left
+/// to merge.
+#[cfg(feature = "font")]
+#[test]
+fn every_glyph_merges() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/web-demo/assets/");
+    let mut merged = 0;
+    for (file, weights) in [
+        ("InterVariable-Latin.ttf", &[100.0, 250.0, 400.0, 555.0, 900.0][..]),
+        ("NotoSansJP-Subset.ttf", &[400.0]),
+        ("NotoSansKR-Subset.ttf", &[400.0]),
+        ("NotoSansSC-Subset.ttf", &[400.0]),
+    ] {
+        let data = std::fs::read(format!("{dir}{file}")).unwrap();
+        for &wght in weights {
+            let mut font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+            font.set_variation("wght", wght);
+            for g in 0..font.glyph_count() {
+                let Ok(glyph) = font.glyph_by_index(g) else { continue };
+                let mut original = glyph.shape;
+                original.normalize();
+                let mut shape = original.clone();
+                let what = format!("glyph {g} of {file} at {wght}");
+                match shape.merge_overlaps(FillRule::NonZero) {
+                    Overlaps::None => assert_eq!(shape, original, "{what}"),
+                    Overlaps::Merged => merged += 1,
+                    Overlaps::Kept => panic!("{what}: overlaps left"),
+                }
+                assert_closed(&shape);
+                // Oriented: with the fill on the right of every contour, no point winds
+                // around more than once.
+                let b = original.bounds();
+                for y in 0..24 {
+                    for x in 0..24 {
+                        let at = |i: i32, lo: f64, hi: f64| lo + (hi - lo) * (f64::from(i) + 0.4871) / 24.0;
+                        let p = Vec2::new(at(x, b.left, b.right), at(y, b.bottom, b.top));
+                        let filled = original.contains(p, FillRule::NonZero);
+                        assert_eq!(shape.winding_number(p), i32::from(filled), "{what}: {p:?}");
+                    }
+                }
+                let before = shape.clone();
+                shape.normalize();
+                shape.merge_overlaps(FillRule::NonZero);
+                let change = (area(&shape) - area(&before)).abs();
+                assert!(change < 1e-9, "{what}: merging again changed the area by {change}");
+            }
+        }
+    }
+    assert!(merged > 200, "only {merged} glyphs had overlaps");
+}
+
+/// A stroke's straight side drawn as a curve, its middle control point far off the middle:
+/// contours are cut where they really cross, not where an even pace along the line would be.
+#[test]
+fn an_unevenly_paced_side_is_cut_where_it_crosses() {
+    let mut s = shape("{ 1,-1; 1,3; 1.5,3; 1.5,-1; # }");
+    let mut c = Contour::new();
+    for (a, b, d) in [
+        (Vec2::new(0.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(0.0, 2.0)),
+        (Vec2::new(0.0, 2.0), Vec2::new(0.4, 2.0), Vec2::new(4.0, 2.0)),
+        (Vec2::new(4.0, 2.0), Vec2::new(4.0, 1.0), Vec2::new(4.0, 0.0)),
+        (Vec2::new(4.0, 0.0), Vec2::new(3.8, 0.0), Vec2::new(0.0, 0.0)),
+    ] {
+        c.add_edge(Edge::quadratic(a, b, d));
+    }
+    s.add_contour(c);
+    assert_eq!(s.merge_overlaps(FillRule::NonZero), Overlaps::Merged);
+    assert_closed(&s);
+    assert!((area(&s) - 9.0).abs() < 1e-9, "area {}", area(&s));
+    for e in s.contours.iter().flat_map(|c| &c.edges) {
+        let (a, b) = (e.segment.start(), e.segment.end());
+        assert!(a.x == b.x || a.y == b.y, "{a:?} to {b:?} should be level or upright");
+    }
+}
+
 #[cfg(feature = "font")]
 fn shape_of(font: &Font<'_>, c: char) -> Shape {
     let mut s = font.glyph(c).unwrap().shape;

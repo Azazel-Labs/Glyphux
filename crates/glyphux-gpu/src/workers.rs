@@ -15,7 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use glyphux::gpu::GpuShape;
-use glyphux::{PreparedShape, Shape, Transform};
+use glyphux::{Overlaps, PreparedShape, Shape, Transform};
 
 use crate::atlas::{AtlasConfig, Generator, GlyphKey, probe_detail};
 use crate::field::{FieldJob, PreparedJob, prepare_job_owned};
@@ -68,23 +68,28 @@ pub(crate) struct Workers {
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
-/// Normalized, oriented and colored shape, or `None` if there is nothing to draw.
-pub(crate) fn prepare_shape(mut shape: Shape, cfg: &AtlasConfig) -> Option<Shape> {
+/// Normalized, oriented and colored shape, and whether its contours may overlap, or `None` if
+/// there is nothing to draw.
+pub(crate) fn prepare_shape(mut shape: Shape, cfg: &AtlasConfig) -> Option<(Shape, bool)> {
     shape.normalize();
     if shape.contours.is_empty() {
         return None;
     }
-    if let Some(rule) = cfg.resolve_overlaps
-        && shape.resolve_overlaps(rule)
-    {
-        shape.normalize();
+    let mut overlaps = Overlaps::Kept;
+    if let Some(rule) = cfg.resolve_overlaps {
+        overlaps = shape.merge_overlaps(rule);
+        if overlaps == Overlaps::Merged {
+            shape.normalize();
+        }
     }
-    // TrueType and PostScript outlines wind in opposite directions.
-    shape.orient_contours(glyphux::FillRule::NonZero);
+    if overlaps.remain() {
+        // TrueType and PostScript outlines wind in opposite directions.
+        shape.orient_contours(glyphux::FillRule::NonZero);
+    }
     if cfg.kind.channels == 3 {
         glyphux::edge_coloring(&mut shape, cfg.coloring, cfg.angle_threshold, 0);
     }
-    Some(shape)
+    Some((shape, overlaps.remain()))
 }
 
 /// Locks `m`, ignoring poisoning: every critical section here leaves the data consistent, and
@@ -104,16 +109,19 @@ fn run_prep(job: PrepJob, shared: &Shared) {
 
 fn prepare(mut job: PrepJob, shared: &Shared) -> Option<Prepared> {
     let cfg = &shared.config;
-    prepare_shape(std::mem::take(&mut job.shape), cfg).map(|shape| {
+    prepare_shape(std::mem::take(&mut job.shape), cfg).map(|(shape, may_overlap)| {
         let prepared = PreparedShape::new(&shape);
+        // It costs time, and does nothing for contours that don't overlap.
+        let overlap = cfg.overlap_support && may_overlap;
         let result = match cfg.generator {
-            Generator::Gpu => Prepared::Job(Box::new(prepare_gpu_job(&prepared, &job, cfg))),
+            Generator::Gpu => Prepared::Job(Box::new(prepare_gpu_job(&prepared, &job, cfg, overlap))),
             Generator::Cpu => Prepared::Texels(crate::cpu::generate_texels(
                 &prepared,
                 &job.transform,
                 job.width,
                 job.height,
                 cfg,
+                overlap,
             )),
         };
         if let Some(key) = job.probe {
@@ -125,7 +133,7 @@ fn prepare(mut job: PrepJob, shared: &Shared) -> Option<Prepared> {
 }
 
 /// Bins the prepared shape's edges into tiles for the GPU kernels.
-fn prepare_gpu_job(prepared: &PreparedShape, job: &PrepJob, cfg: &AtlasConfig) -> PreparedJob {
+fn prepare_gpu_job(prepared: &PreparedShape, job: &PrepJob, cfg: &AtlasConfig, overlap: bool) -> PreparedJob {
     let gpu = GpuShape::new(prepared);
     let field_job = FieldJob {
         shape: prepared,
@@ -134,7 +142,7 @@ fn prepare_gpu_job(prepared: &PreparedShape, job: &PrepJob, cfg: &AtlasConfig) -
         width: job.width,
         height: job.height,
         kind: cfg.kind,
-        overlap: cfg.overlap_support,
+        overlap,
         error_correction: cfg.error_correction,
         atlas_origin: job.origin,
         band: if cfg.narrow_band { 0.5 * job.px_range + 2.0 } else { 0.0 },

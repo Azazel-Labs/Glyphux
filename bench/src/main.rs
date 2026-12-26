@@ -30,10 +30,38 @@ mod others;
 mod outline;
 mod referee;
 
+/// `merge_overlaps` for the adapter: merges and orients a shape's contours, and returns whether
+/// its field needs overlap support.
+macro_rules! merge_overlaps {
+    () => {
+        fn merge_overlaps(shape: &mut Shape) -> bool {
+            let overlaps = shape.merge_overlaps(FillRule::NonZero);
+            if overlaps == lib::Overlaps::Merged {
+                shape.normalize();
+            }
+            if overlaps.remain() {
+                shape.orient_contours(FillRule::NonZero);
+            }
+            overlaps.remain()
+        }
+    };
+    // Before 0.19.0, Glyphux couldn't tell.
+    (older) => {
+        fn merge_overlaps(shape: &mut Shape) -> bool {
+            if shape.resolve_overlaps(FillRule::NonZero) {
+                shape.normalize();
+            }
+            shape.orient_contours(FillRule::NonZero);
+            true
+        }
+    };
+}
+
 mod current {
     use glyphux as lib;
     const NAME: &str = "**Glyphux**";
     include!("adapter.rs");
+    merge_overlaps!();
 }
 
 #[cfg(feature = "baseline")]
@@ -42,6 +70,10 @@ mod base {
     use glyphux_base as lib;
     const NAME: &str = "Glyphux @ base";
     include!("adapter.rs");
+    #[cfg(feature = "baseline-merges")]
+    merge_overlaps!();
+    #[cfg(not(feature = "baseline-merges"))]
+    merge_overlaps!(older);
 }
 
 const MSDFGEN: &str = "msdfgen 1.13.1 (C++)";
