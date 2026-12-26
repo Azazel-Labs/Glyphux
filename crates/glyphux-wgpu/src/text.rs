@@ -12,6 +12,8 @@ struct Globals {
     viewport: [f32; 2],
     px_range: f32,
     has_true_distance: f32,
+    single_channel: f32,
+    _pad: [f32; 3],
 }
 
 /// Renders [`GlyphInstance`]s sampled from a glyph atlas.
@@ -156,11 +158,10 @@ impl TextRenderer {
         let g = Globals {
             viewport,
             px_range: cfg.px_range as f32,
-            has_true_distance: if cfg.kind.true_distance && cfg.kind.channels == 3 {
-                1.0
-            } else {
-                0.0
-            },
+            // A plain SDF has nothing but the true distance, in every channel.
+            has_true_distance: f32::from(u8::from(cfg.kind.true_distance)),
+            single_channel: f32::from(u8::from(cfg.format.channels() == 1)),
+            _pad: [0.0; 3],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         if self.bind_group.as_ref().is_none_or(|(t, _)| t != atlas.texture()) {

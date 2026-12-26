@@ -24,11 +24,16 @@ pub fn texture_format(format: AtlasFormat) -> wgpu::TextureFormat {
         AtlasFormat::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,
         AtlasFormat::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
         AtlasFormat::Rgba32Float => wgpu::TextureFormat::Rgba32Float,
+        AtlasFormat::R8Unorm => wgpu::TextureFormat::R8Unorm,
     }
 }
 
 /// Checks that `config` works on `device`: its own values, the format (32-bit floats must be
 /// filterable), the texture size, and compute shaders for [`Generator::Gpu`].
+///
+/// Compute passes can write [`AtlasFormat::R8Unorm`] only on a device created with
+/// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, on an adapter that has it (WebGPU in a browser
+/// does not); [`Generator::Cpu`] needs neither.
 pub fn validate(config: &AtlasConfig, device: &wgpu::Device) -> Result<(), AtlasConfigError> {
     config.validate()?;
     if config.format == AtlasFormat::Rgba32Float && !device.features().contains(wgpu::Features::FLOAT32_FILTERABLE) {
@@ -39,6 +44,17 @@ pub fn validate(config: &AtlasConfig, device: &wgpu::Device) -> Result<(), Atlas
     if config.generator == Generator::Gpu && limits.max_compute_invocations_per_workgroup == 0 {
         return Err(AtlasConfigError::Invalid(
             "the device has no compute shaders: use Generator::Cpu",
+        ));
+    }
+    if config.generator == Generator::Gpu
+        && config.format == AtlasFormat::R8Unorm
+        && !device
+            .features()
+            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+    {
+        return Err(AtlasConfigError::Invalid(
+            "the device can't write R8Unorm in compute passes: create it with \
+             TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES or use Generator::Cpu",
         ));
     }
     if config.size > limits.max_texture_dimension_2d || config.layers > limits.max_texture_array_layers {

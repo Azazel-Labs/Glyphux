@@ -252,8 +252,9 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.18.0"
+version = "0.20.0"
 dependencies = [
+ "bytemuck",
  "ttf-parser",
 ]
 
@@ -267,12 +268,21 @@ dependencies = [
  "fdsm-ttf-parser",
  "fontdf",
  "glyphux",
+ "glyphux-gpu",
  "image",
  "klyff_msdf",
  "msdf_font",
  "nalgebra",
  "skrifa 0.50.0",
  "ttf-parser",
+]
+
+[[package]]
+name = "glyphux-gpu"
+version = "0.20.0"
+dependencies = [
+ "bytemuck",
+ "glyphux",
 ]
 
 [[package]]

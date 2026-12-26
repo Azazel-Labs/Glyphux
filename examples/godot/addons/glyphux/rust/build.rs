@@ -12,11 +12,7 @@ use glyphux_gpu::glsl::{self, GlslLibrary};
 use glyphux_gpu::{AtlasFormat, Kernel, spirv};
 
 /// Formats the store kernel is generated for.
-const FORMATS: [AtlasFormat; 3] = [
-    AtlasFormat::Rgba8Unorm,
-    AtlasFormat::Rgba16Float,
-    AtlasFormat::Rgba32Float,
-];
+const FORMATS: [AtlasFormat; 4] = AtlasFormat::ALL;
 
 const README: &str = "# Generated: do not edit
 

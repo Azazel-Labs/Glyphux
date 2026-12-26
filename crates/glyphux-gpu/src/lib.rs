@@ -71,11 +71,7 @@ mod shader_validation {
 
     #[test]
     fn atlas_store() {
-        for format in [
-            AtlasFormat::Rgba8Unorm,
-            AtlasFormat::Rgba16Float,
-            AtlasFormat::Rgba32Float,
-        ] {
+        for format in AtlasFormat::ALL {
             parse(
                 &format!("atlas store ({format:?})"),
                 &crate::atlas::store_shader_source(format),

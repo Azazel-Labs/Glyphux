@@ -35,6 +35,7 @@ fn kernel_spirv(kernel: Kernel, format: AtlasFormat) -> &'static [u8] {
             AtlasFormat::Rgba8Unorm => kernel_file!("store_rgba8unorm"),
             AtlasFormat::Rgba16Float => kernel_file!("store_rgba16float"),
             AtlasFormat::Rgba32Float => kernel_file!("store_rgba32float"),
+            AtlasFormat::R8Unorm => kernel_file!("store_r8unorm"),
         },
     }
 }
@@ -61,6 +62,7 @@ fn data_format(format: AtlasFormat) -> DataFormat {
         AtlasFormat::Rgba8Unorm => DataFormat::R8G8B8A8_UNORM,
         AtlasFormat::Rgba16Float => DataFormat::R16G16B16A16_SFLOAT,
         AtlasFormat::Rgba32Float => DataFormat::R32G32B32A32_SFLOAT,
+        AtlasFormat::R8Unorm => DataFormat::R8_UNORM,
     }
 }
 

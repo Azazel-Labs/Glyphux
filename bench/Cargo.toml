@@ -17,6 +17,8 @@ baseline-merges = []
 
 [dependencies]
 glyphux = { path = "../crates/glyphux" }
+# The atlas, for examples/atlas_formats.rs.
+glyphux-gpu = { path = "../crates/glyphux-gpu", default-features = false }
 # The font reader that builds the outlines everybody shares, and the exact answer.
 ttf-parser = "0.25"
 

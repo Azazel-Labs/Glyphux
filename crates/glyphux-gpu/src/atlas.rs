@@ -161,15 +161,28 @@ pub enum AtlasFormat {
     /// More precision for wide ranges.
     Rgba16Float,
     Rgba32Float,
+    /// One channel, a quarter of `Rgba8Unorm`'s memory per texel, for the single channel
+    /// kinds ([`FieldKind::SDF`] and [`FieldKind::PSDF`]). A plain distance rounds corners off
+    /// at about a texel, so it wants more texels per em: see [`AtlasConfig::single_channel`].
+    R8Unorm,
 }
 
 impl AtlasFormat {
+    /// Every format.
+    pub const ALL: [AtlasFormat; 4] = [
+        AtlasFormat::Rgba8Unorm,
+        AtlasFormat::Rgba16Float,
+        AtlasFormat::Rgba32Float,
+        AtlasFormat::R8Unorm,
+    ];
+
     /// The WGSL storage texture format name.
     pub const fn wgsl_name(self) -> &'static str {
         match self {
             AtlasFormat::Rgba8Unorm => "rgba8unorm",
             AtlasFormat::Rgba16Float => "rgba16float",
             AtlasFormat::Rgba32Float => "rgba32float",
+            AtlasFormat::R8Unorm => "r8unorm",
         }
     }
 
@@ -179,6 +192,17 @@ impl AtlasFormat {
             AtlasFormat::Rgba8Unorm => 4,
             AtlasFormat::Rgba16Float => 8,
             AtlasFormat::Rgba32Float => 16,
+            AtlasFormat::R8Unorm => 1,
+        }
+    }
+
+    /// Channels per texel: 4, or 1 for `R8Unorm`. Sampling a texture of one channel gives
+    /// (r, 0, 0, 1), and the text shading ([`crate::text::TEXT_CORE`]) takes its samples with
+    /// the distance in all four channels: a draw shader repeats r before passing them on.
+    pub const fn channels(self) -> u32 {
+        match self {
+            AtlasFormat::R8Unorm => 1,
+            _ => 4,
         }
     }
 }
@@ -810,7 +834,7 @@ impl GlyphAtlas {
 /// `format`.
 pub fn store_shader_source(format: AtlasFormat) -> String {
     let (lo, hi) = match format {
-        AtlasFormat::Rgba8Unorm => ("0.0", "1.0"),
+        AtlasFormat::Rgba8Unorm | AtlasFormat::R8Unorm => ("0.0", "1.0"),
         AtlasFormat::Rgba16Float => ("-4.0", "5.0"),
         AtlasFormat::Rgba32Float => ("-1e6", "1e6"),
     };
@@ -853,6 +877,22 @@ impl std::fmt::Display for AtlasConfigError {
 impl std::error::Error for AtlasConfigError {}
 
 impl AtlasConfig {
+    /// An atlas of plain distance fields in one channel ([`AtlasFormat::R8Unorm`]), with twice
+    /// the default's texels per em at every size: about as accurate as the default, in less
+    /// memory (a quarter per texel, but more texels per glyph). It never magnifies a field up
+    /// to 256 pixels per em, so it needs no detail probes. The same range in texels covers half
+    /// as much of the em, so glows and outlines need wider range tiers sooner.
+    pub fn single_channel() -> Self {
+        AtlasConfig {
+            format: AtlasFormat::R8Unorm,
+            kind: FieldKind::SDF,
+            min_level: 64,
+            max_level: 256,
+            magnification: 1.0,
+            ..AtlasConfig::default()
+        }
+    }
+
     /// Checks the values that don't depend on a device (a backend checks the format and the
     /// texture size against its device's limits).
     pub fn validate(&self) -> Result<(), AtlasConfigError> {
@@ -862,6 +902,11 @@ impl AtlasConfig {
         if self.min_level == 0 || self.min_level > self.max_level {
             return Err(AtlasConfigError::Invalid(
                 "levels must satisfy 1 <= min_level <= max_level",
+            ));
+        }
+        if self.format.channels() == 1 && self.kind.channels == 3 {
+            return Err(AtlasConfigError::Invalid(
+                "a single channel format holds SDF or PSDF fields only",
             ));
         }
         if !(self.px_range > 0.0 && self.px_range.is_finite()) {
@@ -874,8 +919,9 @@ impl AtlasConfig {
     }
 }
 
-/// Lowest level (power of two in `[min_level, max_level]`) at which an MSDF of `shape`,
-/// rendered at 2x, gets at most `detail_tolerance` of the ink area wrong.
+/// Lowest level (power of two in `[min_level, max_level]`) at which a field of `shape` (an
+/// MSDF, or the atlas' single channel kind), rendered at 2x, gets at most `detail_tolerance`
+/// of the ink area wrong.
 pub(crate) fn probe_detail(shape: &Shape, cfg: &AtlasConfig) -> u32 {
     let b = shape.bounds();
     let config = glyphux::GeneratorConfig::default().with_threads(1);
@@ -887,10 +933,20 @@ pub(crate) fn probe_detail(shape: &Shape, cfg: &AtlasConfig) -> u32 {
         let h = (((b.top - b.bottom) + 2.0 * pad) * l).ceil() as u32 + 1;
         let tr = Vec2::new(-b.left + pad, -b.bottom + pad);
         let t = Transform::new(Projection::uniform(l, tr), Range::symmetric(cfg.px_range / l));
-        let mut field = glyphux::Bitmap::<3>::new(w, h);
-        glyphux::generate_msdf(&mut field, shape, &t, &config);
         let k = 2;
-        let shown = glyphux::render_sdf(&field, w * k, h * k, cfg.px_range, t.zero_value());
+        let shown = if cfg.kind.channels == 3 {
+            let mut field = glyphux::Bitmap::<3>::new(w, h);
+            glyphux::generate_msdf(&mut field, shape, &t, &config);
+            glyphux::render_sdf(&field, w * k, h * k, cfg.px_range, t.zero_value())
+        } else {
+            let mut field = glyphux::Bitmap::<1>::new(w, h);
+            if cfg.kind.channels == 0 {
+                glyphux::generate_sdf(&mut field, shape, &t, &config);
+            } else {
+                glyphux::generate_psdf(&mut field, shape, &t, &config);
+            }
+            glyphux::render_sdf(&field, w * k, h * k, cfg.px_range, t.zero_value())
+        };
         let exact = glyphux::rasterize(
             shape,
             w * k,

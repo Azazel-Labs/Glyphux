@@ -99,6 +99,19 @@ jobs:
           bench/target/release/glyphux-bench --budget "${{ inputs.budget || '3' }}" \
             --json bench-results.json --markdown bench-results.md
           cat bench-results.md >> "$GITHUB_STEP_SUMMARY"
+      # The atlas' texel formats, on one core and then with the atlas' own worker threads.
+      - name: Atlas formats
+        if: inputs.baseline == ''
+        run: |
+          cargo build --release --manifest-path bench/Cargo.toml --example atlas_formats
+          {
+            echo "## Atlas formats, one core"
+            echo
+            taskset -c 0 bench/target/release/examples/atlas_formats
+            echo "## Atlas formats, $(nproc) cores"
+            echo
+            bench/target/release/examples/atlas_formats
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: bench-${{ matrix.name }}

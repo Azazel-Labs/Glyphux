@@ -41,6 +41,7 @@ impl HlslResource {
             HlslResource::RwBuffer => "RWByteAddressBuffer",
             HlslResource::RwTextureArray => match format {
                 AtlasFormat::Rgba8Unorm => "RWTexture2DArray<unorm float4>",
+                AtlasFormat::R8Unorm => "RWTexture2DArray<unorm float>",
                 AtlasFormat::Rgba16Float | AtlasFormat::Rgba32Float => "RWTexture2DArray<float4>",
             },
         }
@@ -505,11 +506,7 @@ mod tests {
 
     #[test]
     fn kernels_translate() {
-        for format in [
-            AtlasFormat::Rgba8Unorm,
-            AtlasFormat::Rgba16Float,
-            AtlasFormat::Rgba32Float,
-        ] {
+        for format in AtlasFormat::ALL {
             for kernel in Kernel::ALL {
                 let k = super::kernel(kernel, format).unwrap_or_else(|e| panic!("{kernel:?}: {e}"));
                 assert!(k.source.contains("[numthreads("), "{kernel:?}: a compute shader");

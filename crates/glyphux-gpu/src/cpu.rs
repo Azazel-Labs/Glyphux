@@ -70,12 +70,13 @@ fn field_values(
     }
 }
 
-/// Appends one texel in `format`, clamped as `store.wgsl` clamps it (`store_shader_source`).
+/// Appends one texel in `format` (as many of the four values as it has channels), clamped as
+/// `store.wgsl` clamps it (`store_shader_source`).
 fn store_texel(texel: [f32; 4], format: AtlasFormat, out: &mut Vec<u8>) {
-    for v in texel {
+    for &v in &texel[..format.channels() as usize] {
         match format {
             // As a unorm storage texture stores it: round to the nearest of 256 steps.
-            AtlasFormat::Rgba8Unorm => out.push((v.clamp(0.0, 1.0) * 255.0).round() as u8),
+            AtlasFormat::Rgba8Unorm | AtlasFormat::R8Unorm => out.push((v.clamp(0.0, 1.0) * 255.0).round() as u8),
             AtlasFormat::Rgba16Float => out.extend_from_slice(&f16_bits(v.clamp(-4.0, 5.0)).to_le_bytes()),
             AtlasFormat::Rgba32Float => out.extend_from_slice(&v.clamp(-1e6, 1e6).to_le_bytes()),
         }
@@ -147,6 +148,9 @@ mod tests {
         let mut out = Vec::new();
         store_texel([-0.5, 0.25, 0.5, 2.0], AtlasFormat::Rgba8Unorm, &mut out);
         assert_eq!(out, [0, 64, 128, 255]);
+        out.clear();
+        store_texel([0.25; 4], AtlasFormat::R8Unorm, &mut out);
+        assert_eq!(out, [64]);
         out.clear();
         store_texel([-9.0, 0.5, 1.0, 9.0], AtlasFormat::Rgba16Float, &mut out);
         let halves: Vec<u16> = out.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect();

@@ -10,8 +10,13 @@ struct Globals {
     viewport: vec2<f32>,
     // Distance range of the atlas fields in texels.
     px_range: f32,
-    // 1 if the atlas holds the true distance in alpha (MTSDF).
+    // 1 if the atlas holds the true distance in alpha (MTSDF, SDF).
     has_true_distance: f32,
+    // 1 if the atlas has a single channel (sampled as r, 0, 0, 1).
+    single_channel: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -94,6 +99,11 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> VsOut {
     return out;
 }
 
+// An atlas sample with the distance in every channel text_core.wgsl reads.
+fn atlas_texel(s: vec4<f32>) -> vec4<f32> {
+    return select(s, s.rrrr, globals.single_channel > 0.5);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     var g: TextGlyph;
@@ -113,16 +123,16 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     p.px_range = globals.px_range;
     p.has_true_distance = globals.has_true_distance;
     var v: TextSamples;
-    v.center = textureSample(atlas, atlas_sampler, in.uv, in.layer);
+    v.center = atlas_texel(textureSample(atlas, atlas_sampler, in.uv, in.layer));
     let t = text_taps(g, p, v.center);
     if (t.glow > 0.5) {
-        v.glow_a = textureSampleLevel(atlas, atlas_sampler, t.glow_a, in.layer, 0.0);
-        v.glow_b = textureSampleLevel(atlas, atlas_sampler, t.glow_b, in.layer, 0.0);
-        v.glow_c = textureSampleLevel(atlas, atlas_sampler, t.glow_c, in.layer, 0.0);
-        v.glow_d = textureSampleLevel(atlas, atlas_sampler, t.glow_d, in.layer, 0.0);
+        v.glow_a = atlas_texel(textureSampleLevel(atlas, atlas_sampler, t.glow_a, in.layer, 0.0));
+        v.glow_b = atlas_texel(textureSampleLevel(atlas, atlas_sampler, t.glow_b, in.layer, 0.0));
+        v.glow_c = atlas_texel(textureSampleLevel(atlas, atlas_sampler, t.glow_c, in.layer, 0.0));
+        v.glow_d = atlas_texel(textureSampleLevel(atlas, atlas_sampler, t.glow_d, in.layer, 0.0));
     }
     if (t.shadow > 0.5) {
-        v.shadow = textureSampleLevel(atlas, atlas_sampler, t.shadow_uv, in.layer, 0.0);
+        v.shadow = atlas_texel(textureSampleLevel(atlas, atlas_sampler, t.shadow_uv, in.layer, 0.0));
     }
     return text_color(g, p, v);
 }

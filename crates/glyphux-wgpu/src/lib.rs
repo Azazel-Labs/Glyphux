@@ -55,8 +55,10 @@ pub fn default_device_on(backends: wgpu::Backends) -> Result<(wgpu::Adapter, wgp
         .map_err(|e| format!("no adapter: {e}"))?;
     let (device, queue) = pollster_block(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("glyphux"),
-        // Timestamps for GpuProfiler where the adapter has them.
-        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+        // Where the adapter has them: timestamps for GpuProfiler, and R8Unorm atlases written
+        // by compute passes.
+        required_features: adapter.features()
+            & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
         required_limits: required_limits().using_resolution(adapter.limits()),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::MemoryUsage,
