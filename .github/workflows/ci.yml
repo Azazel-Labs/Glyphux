@@ -80,12 +80,15 @@ jobs:
       # glyphux's optional features: without fonts, and with only the GPU data.
       - run: cargo check -p glyphux --no-default-features --all-targets
       - run: cargo check -p glyphux --no-default-features --features gpu --all-targets
-      - run: cargo doc --workspace --no-deps
+      - run: cargo check -p glyphux --no-default-features --features skrifa --all-targets
+      - run: cargo doc --workspace --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
       # Unit, integration, doc and naga shader validation tests; the GPU tests skip themselves
       # when the runner has no adapter.
       - run: cargo test --workspace --release
+      # The tests of its optional features (skrifa, image).
+      - run: cargo test -p glyphux --release --all-features
 
   msrv:
     name: Minimum Rust versions
@@ -97,6 +100,7 @@ jobs:
       - run: rustup toolchain install 1.85 1.93 --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@v2
       - run: cargo +1.85 check -p glyphux -p glyphux-atlas -p glyphux-cli --all-targets
+      - run: cargo +1.85 check -p glyphux --all-features --all-targets
       - run: cargo +1.93 check -p glyphux-gpu -p glyphux-wgpu -p glyphux-examples --all-targets
 
   godot:

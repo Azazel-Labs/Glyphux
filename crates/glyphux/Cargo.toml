@@ -16,10 +16,16 @@ default = ["font"]
 font = ["dep:ttf-parser"]
 # GPU-ready shape and tile data (`glyphux::gpu`), used by glyphux-gpu. Adds `bytemuck`.
 gpu = ["dep:bytemuck"]
+# Glyph loading from `skrifa` fonts (`glyphux::io::skrifa`).
+skrifa = ["dep:skrifa"]
+# Distance fields straight into the `image` crate's buffers (`glyphux::image_buffer`).
+image = ["dep:image"]
 
 [dependencies]
 ttf-parser = { version = "0.25", optional = true, default-features = false, features = ["std", "variable-fonts", "gvar-alloc", "opentype-layout"] }
 bytemuck = { workspace = true, optional = true }
+skrifa = { version = "0.50", optional = true, default-features = false, features = ["std"] }
+image = { version = "0.25", optional = true, default-features = false }
 
 # Writes what the reader of Apple's compression is tested on.
 [dev-dependencies]
@@ -33,6 +39,17 @@ required-features = ["font"]
 [[test]]
 name = "regression"
 required-features = ["font"]
+
+[[test]]
+name = "skrifa"
+required-features = ["skrifa", "font"]
+
+[[test]]
+name = "image_buffer"
+required-features = ["image"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true

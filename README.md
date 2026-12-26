@@ -47,7 +47,7 @@ The generator supports true SDF, pseudo-SDF, **multi-channel SDF (MSDF)** and
   <tbody>
     <tr>
       <td><a href="crates/glyphux"><code>glyphux</code></a></td>
-      <td>The library: shapes, edge coloring, SDF/PSDF/MSDF/MTSDF generation, error correction, font/SVG/shape-description input, PNG &amp; co. output. No required dependencies (<code>ttf-parser</code> for fonts and <code>bytemuck</code> for the <code>gpu</code> feature, both optional). No <code>unsafe</code>.</td>
+      <td>The library: shapes, edge coloring, SDF/PSDF/MSDF/MTSDF generation, error correction, font/SVG/shape-description input, PNG &amp; co. output. No required dependencies (<code>ttf-parser</code> for fonts, <code>skrifa</code>, <code>image</code>, and <code>bytemuck</code> for the <code>gpu</code> feature, all optional). No <code>unsafe</code>.</td>
     </tr>
     <tr>
       <td><a href="crates/glyphux-atlas"><code>glyphux-atlas</code></a></td>
@@ -330,6 +330,8 @@ Where the speed comes from (none of it changes results):
   generation itself is equivalent; the gain is the default.)
 * Zero required dependencies; font loading uses the pure-Rust `ttf-parser` (optional
   `font` feature, on by default) including CFF2 and variable fonts (`-fontvar wght=700`).
+  Programs that already use `skrifa` or `image` can turn on the feature of that name: see
+  [skrifa and image](#skrifa-and-image).
 * SVG input with all path commands (including arcs), `<rect>`, `<circle>`, `<ellipse>`,
   `<polygon>`, nested `<g>` transforms, `fill-rule`, `display:none` / `fill="none"`, and the
   union of all shapes (msdfgen without Skia uses only the last path).
@@ -520,6 +522,44 @@ glyphux::io::save_png(&msdf, "a.png")?;
 * `Transform::autoframe(bounds, w, h, px_range)` mirrors msdfgen's `-autoframe`.
 * `render_sdf`, `render_sdf_multi` and `rasterize` for previews and testing.
 * `par_map(&items, threads, f)` for building atlases in parallel.
+
+#### skrifa and image
+
+With the `skrifa` feature, glyphs load from a `skrifa::FontRef`, at any variation location.
+With the `image` feature, `glyphux::image_buffer` has the generators for the `image` crate's
+buffers: 8-bit, 16-bit or `f32`, a whole image or one glyph's place in an atlas.
+
+```toml
+glyphux = { version = "0.20", features = ["skrifa", "image"] }
+```
+
+```rust
+use glyphux::*;
+use glyphux::io::skrifa::FontScaling;
+use image::{GenericImage, RgbImage};
+use skrifa::{FontRef, MetadataProvider};
+
+let data = std::fs::read("MyFont.ttf")?;
+let font = FontRef::new(&data)?;
+let bold = font.axes().location([("wght", 700.0)]);
+let id = font.charmap().map('A').unwrap_or_default();
+let mut shape = glyphux::io::skrifa::glyph(&font, id, &bold, FontScaling::EmNormalized)?.shape;
+
+shape.normalize();
+shape.resolve_overlaps(FillRule::NonZero); // a variable font's strokes overlap
+shape.orient_contours(FillRule::NonZero);
+edge_coloring(&mut shape, ColoringStrategy::InkTrap, DEFAULT_ANGLE_THRESHOLD, 0);
+
+let mut atlas = RgbImage::new(512, 512);
+let transform = Transform::autoframe(shape.bounds(), 32, 32, 4.0).unwrap();
+let mut cell = atlas.sub_image(64, 0, 32, 32);
+image_buffer::generate_msdf(&mut *cell, &shape, &transform, &GeneratorConfig::default());
+atlas.save("atlas.png")?;
+```
+
+`io::skrifa::ShapePen` draws any skrifa outline into a `Shape`, hinted ones too. A `Bitmap`
+turns into an `f32` image and back without a copy (`Rgb32FImage::from(bitmap)`), and
+`Bitmap::write_to` puts one into any image.
 
 Rendering an MSDF works as usual: sample, take the median of the three channels, and use
 `screenPxRange() * (median - 0.5)` as the signed distance in screen pixels.

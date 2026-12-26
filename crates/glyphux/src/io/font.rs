@@ -1,9 +1,8 @@
 //! Font glyph loading via the pure-Rust `ttf-parser` crate (TrueType, OpenType/CFF, CFF2,
 //! variable fonts).
 
-use crate::edge::Edge;
-use crate::math::Vec2;
-use crate::shape::{Contour, Shape};
+use super::outline::Builder;
+use crate::shape::Shape;
 
 mod gpos;
 mod kerning;
@@ -13,17 +12,7 @@ mod kerning;
 /// `ttf-parser` is a breaking change here too.
 pub use ttf_parser;
 
-/// How glyph coordinates are scaled.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum FontScaling {
-    /// Raw font units.
-    None,
-    /// 1 unit = 1 em.
-    #[default]
-    EmNormalized,
-    /// Font units / 64 (msdfgen's legacy default, for command line compatibility).
-    Legacy,
-}
+pub use super::outline::FontScaling;
 
 /// Error while loading a font or glyph.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,12 +68,7 @@ impl<'a> Font<'a> {
     /// Parses face `index` of a font file.
     pub fn from_bytes(data: &'a [u8], index: u32, scaling: FontScaling) -> Result<Self, FontError> {
         let face = ttf_parser::Face::parse(data, index).map_err(|e| FontError::Parse(e.to_string()))?;
-        let upem = face.units_per_em() as f64;
-        let scale = match scaling {
-            FontScaling::None => 1.0,
-            FontScaling::EmNormalized => 1.0 / upem,
-            FontScaling::Legacy => 1.0 / 64.0,
-        };
+        let scale = scaling.factor(f64::from(face.units_per_em()));
         let kern_lookups = gpos::kern_lookups(&face);
         Ok(Font {
             face,
@@ -159,18 +143,11 @@ impl<'a> Font<'a> {
             return Err(FontError::MissingGlyph);
         }
         let gid = ttf_parser::GlyphId(id);
-        let mut b = Builder {
-            shape: Shape::new(),
-            cur: Contour::new(),
-            start: Vec2::ZERO,
-            pos: Vec2::ZERO,
-            s: self.scale,
-        };
+        let mut b = Builder::new(self.scale);
         self.face.outline_glyph(gid, &mut b);
-        b.finish();
         let advance = self.face.glyph_hor_advance(gid).unwrap_or(0) as f64 * self.scale;
         Ok(Glyph {
-            shape: b.shape,
+            shape: b.into_shape(),
             advance,
             glyph_id: id,
         })
@@ -251,63 +228,20 @@ impl<'a> Font<'a> {
     }
 }
 
-struct Builder {
-    shape: Shape,
-    cur: Contour,
-    start: Vec2,
-    pos: Vec2,
-    s: f64,
-}
-
-impl Builder {
-    fn p(&self, x: f32, y: f32) -> Vec2 {
-        Vec2::new(x as f64 * self.s, y as f64 * self.s)
-    }
-    fn finish(&mut self) {
-        if !self.cur.edges.is_empty() {
-            if self.pos != self.start {
-                self.cur.add_edge(Edge::line(self.pos, self.start));
-            }
-            self.shape.add_contour(std::mem::take(&mut self.cur));
-        }
-        self.pos = self.start;
-    }
-}
-
 impl ttf_parser::OutlineBuilder for Builder {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.finish();
-        self.start = self.p(x, y);
-        self.pos = self.start;
+        self.start_contour(x, y);
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        let p = self.p(x, y);
-        if p != self.pos {
-            self.cur.add_edge(Edge::line(self.pos, p));
-            self.pos = p;
-        }
+        self.line(x, y);
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let c = self.p(x1, y1);
-        let p = self.p(x, y);
-        if c == self.pos || c == p {
-            self.line_to(x, y);
-            return;
-        }
-        self.cur.add_edge(Edge::quadratic(self.pos, c, p));
-        self.pos = p;
+        self.quadratic(x1, y1, x, y);
     }
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let c1 = self.p(x1, y1);
-        let c2 = self.p(x2, y2);
-        let p = self.p(x, y);
-        if p == self.pos && c1 == p && c2 == p {
-            return;
-        }
-        self.cur.add_edge(Edge::cubic(self.pos, c1, c2, p));
-        self.pos = p;
+        self.cubic(x1, y1, x2, y2, x, y);
     }
     fn close(&mut self) {
-        self.finish();
+        self.end_contour();
     }
 }

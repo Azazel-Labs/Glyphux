@@ -36,6 +36,8 @@ mod eval;
 pub mod generate;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+#[cfg(feature = "image")]
+pub mod image_buffer;
 pub mod io;
 pub mod math;
 pub mod render;
