@@ -115,6 +115,8 @@ struct Field<'a> {
     w: i64,
     h: i64,
     med: Vec<f32>,
+    /// The channels, apart.
+    ch: [Vec<f32>; 3],
     /// Channel differences `c1-c0`, `c2-c1`, `c0-c2` (the pairs examined for crossings).
     diff: [Vec<f32>; 3],
     /// `|median - zero|`.
@@ -128,14 +130,17 @@ impl<'a> Field<'a> {
         let data = sdf.data();
         let len = data.len() / N;
         let mut med = vec![0f32; len];
+        let mut ch = [vec![0f32; len], vec![0f32; len], vec![0f32; len]];
         let mut diff = [vec![0f32; len], vec![0f32; len], vec![0f32; len]];
         let mut dist = vec![0f32; len];
         let mut side = vec![0u8; len];
         {
+            let [c0, c1, c2] = &mut ch;
             let [d0, d1, d2] = &mut diff;
             for (i, p) in data.chunks_exact(N).enumerate() {
                 let m = median(p[0], p[1], p[2]);
                 med[i] = m;
+                (c0[i], c1[i], c2[i]) = (p[0], p[1], p[2]);
                 d0[i] = p[1] - p[0];
                 d1[i] = p[2] - p[1];
                 d2[i] = p[0] - p[2];
@@ -153,6 +158,7 @@ impl<'a> Field<'a> {
             w: sdf.width() as i64,
             h: sdf.height() as i64,
             med,
+            ch,
             diff,
             dist,
             side,
@@ -338,7 +344,7 @@ impl<'a> Corrector<'a> {
         let w = self.f.w;
         let spans = self.spans();
         let z = self.zero;
-        self.ensure_gates();
+        self.ensure_gates(true);
         let field = &self.f;
         let dirs = &self.dirs;
         // Each texel only reads its own flags and writes its own entry: rows are independent.
@@ -369,9 +375,12 @@ impl<'a> Corrector<'a> {
         );
     }
 
-    fn ensure_gates(&mut self) {
+    /// Fills `dirs`. With `certain`, leaves out candidates that can neither be certain artifacts
+    /// nor sign inversions: only checking distances everywhere looks at those.
+    fn ensure_gates(&mut self, certain: bool) {
         if self.dirs.is_empty() {
-            self.dirs = artifact_gates(&self.f);
+            let spans = certain.then(|| self.spans().map(|s| s as f32));
+            self.dirs = artifact_gates(&self.f, spans);
         }
     }
 
@@ -380,7 +389,7 @@ impl<'a> Corrector<'a> {
     /// treated as protected, i.e. only sign inversions are considered).
     fn find_errors_with_distance(&mut self, shape: &PreparedShape, overlap: bool, threads: usize, only_flagged: bool) {
         let (w, h) = (self.f.w, self.f.h);
-        self.ensure_gates();
+        self.ensure_gates(only_flagged);
         let spans = self.spans();
         let dirs = &self.dirs;
         let examine =
@@ -515,6 +524,11 @@ impl Classifier for DistanceClassifier<'_, '_, '_> {
 // more through) - for whole rows at once, without branches, so they compile to 8-wide
 // vector code. Each texel pair / 2x2 cell is examined once and shared by the texels using it.
 // The scalar code then only visits the (few) directions that passed, with unchanged results.
+//
+// When only certain artifacts and sign inversions matter, the pair must also be steep or close to
+// zero. Where no channel changes faster than the span allows, neither does the median, so it stays
+// inside the range that `range_test` accepts; and to go through zero and back on the way, the two
+// medians' distances from zero can't add up to more than the span.
 
 /// Widened artifact interval: (GATE_E0, 1 - GATE_E0).
 const GATE_E0: f32 = 0.99 * ARTIFACT_T_EPSILON as f32;
@@ -570,6 +584,61 @@ fn gate_diag_row(out: &mut [u8], a: [&[f32]; 3], b: [&[f32]; 3], c: [&[f32]; 3],
     }
 }
 
+/// How fast a channel may change, as a share of the span: less than all of it, because values
+/// are rounded.
+const GATE_STEEP: f32 = 0.95;
+
+/// Clears the pairs in `out` that are neither steep nor close to zero (see above). `a`, `b`: the
+/// channels of the two texels, `da`, `db`: their medians' distances from zero.
+#[inline(always)]
+fn keep_steep_axis(out: &mut [u8], a: [&[f32]; 3], b: [&[f32]; 3], da: &[f32], db: &[f32], span: f32) {
+    let len = out.len();
+    let (a0, a1, a2) = (&a[0][..len], &a[1][..len], &a[2][..len]);
+    let (b0, b1, b2) = (&b[0][..len], &b[1][..len], &b[2][..len]);
+    let (da, db) = (&da[..len], &db[..len]);
+    let most = GATE_STEEP * span;
+    for x in 0..len {
+        let gentle = ((a0[x] - b0[x]).abs() <= most)
+            & ((a1[x] - b1[x]).abs() <= most)
+            & ((a2[x] - b2[x]).abs() <= most)
+            & (da[x] + db[x] > span);
+        out[x] &= (gentle as u8).wrapping_sub(1);
+    }
+}
+
+/// [`keep_steep_axis`] for the diagonal of a cell from `a` to `d`, with `b` and `c` the other two
+/// texels: the slope along it runs from `b + c - 2a` to `2d - b - c`. `gentle` is scratch space.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn keep_steep_diag(
+    out: &mut [u8],
+    gentle: &mut [u8],
+    a: [&[f32]; 3],
+    b: [&[f32]; 3],
+    c: [&[f32]; 3],
+    d: [&[f32]; 3],
+    da: &[f32],
+    dd: &[f32],
+    span: f32,
+) {
+    let len = out.len();
+    let (gentle, da, dd) = (&mut gentle[..len], &da[..len], &dd[..len]);
+    for x in 0..len {
+        gentle[x] = (da[x] + dd[x] > span) as u8;
+    }
+    let most = GATE_STEEP * span;
+    for k in 0..3 {
+        let (a, b, c, d) = (&a[k][..len], &b[k][..len], &c[k][..len], &d[k][..len]);
+        for x in 0..len {
+            let bc = b[x] + c[x];
+            gentle[x] &= (((bc - 2.0 * a[x]).abs() <= most) & ((2.0 * d[x] - bc).abs() <= most)) as u8;
+        }
+    }
+    for x in 0..len {
+        out[x] &= gentle[x].wrapping_sub(1);
+    }
+}
+
 /// `out |= (pair bits if the texel is blamed) << (3 * dir)`.
 #[inline(always)]
 fn dir_pass(out: &mut [u32], hit: &[u8], cd: &[f32], nd: &[f32], dir: u32) {
@@ -580,8 +649,9 @@ fn dir_pass(out: &mut [u32], hit: &[u8], cd: &[f32], nd: &[f32], dir: u32) {
     }
 }
 
-#[inline(always)]
-fn artifact_gates_impl(f: &Field<'_>) -> Vec<u32> {
+/// Direction masks of all texels (see [`Corrector::dirs`]). `spans`: of a horizontal, a vertical
+/// and a diagonal step, to keep only certain artifacts and sign inversions.
+fn artifact_gates(f: &Field<'_>, spans: Option<[f32; 3]>) -> Vec<u32> {
     let (w, h) = (f.w as usize, f.h as usize);
     let n = w * h;
     let mut dirs = vec![0u32; n];
@@ -607,6 +677,20 @@ fn artifact_gates_impl(f: &Field<'_>) -> Vec<u32> {
             let (tl, tr, bl, br) = (d(0, m), d(1, m + 1), d(w, m + w), d(w + 1, n));
             gate_diag_row(&mut d1[..m], tl, tr, bl, br);
             gate_diag_row(&mut d2[..m], tr, tl, br, bl);
+        }
+    }
+    if let Some([hs, vs, ds]) = spans {
+        let v = |a: usize| -> [&[f32]; 3] { [&f.ch[0][a..], &f.ch[1][a..], &f.ch[2][a..]] };
+        keep_steep_axis(&mut hp[..n - 1], v(0), v(1), dist, &dist[1..], hs);
+        if h > 1 {
+            keep_steep_axis(&mut vp[..n - w], v(0), v(w), dist, &dist[w..], vs);
+            if w > 1 {
+                let m = n - w - 1;
+                let mut gentle = vec![0u8; m];
+                let (tl, tr, bl, br) = (v(0), v(1), v(w), v(w + 1));
+                keep_steep_diag(&mut d1[..m], &mut gentle, tl, tr, bl, br, dist, &dist[w + 1..], ds);
+                keep_steep_diag(&mut d2[..m], &mut gentle, tr, tl, br, bl, &dist[1..], &dist[w..], ds);
+            }
         }
     }
     // Per texel direction bits, in `texel_has_artifact` order: axis (-1,0), (0,1), (1,0),
@@ -693,11 +777,6 @@ fn near_pairs_impl(dist: &[f32], side: &[u8], w: usize, h: usize, radii: [f32; 3
 /// zero between them, as bits per first texel.
 fn near_pairs(f: &Field<'_>, radii: [f32; 3]) -> Vec<u8> {
     near_pairs_impl(&f.dist, &f.side, f.w as usize, f.h as usize, radii)
-}
-
-/// Direction masks of all texels (see [`Corrector::dirs`]).
-fn artifact_gates(f: &Field<'_>) -> Vec<u32> {
-    artifact_gates_impl(f)
 }
 
 /// Checks the texel against its 8 neighbors.
