@@ -6,6 +6,7 @@ mod sfnt;
 
 use glyphux::color::{
     Affine, ArtPaint, ArtStep, ColorArt, ColorError, ColorImage, ColorLine, ColorShapes, ColorStop, Extend,
+    FontPalette, PaletteUse,
 };
 use glyphux::io::font::ttf_parser::colr::CompositeMode;
 use glyphux::io::font::{Font, FontScaling};
@@ -429,6 +430,70 @@ fn svg_glyphs_that_are_packed_or_pictures() {
         assert_eq!((i.x, i.y, i.width, i.height), (0, -10, 10, 10));
         assert!(i.rgba.chunks(4).all(|c| c == [255, 0, 0, 255]));
     }
+}
+
+#[test]
+fn glyphs_in_colors_that_are_not_the_font_s() {
+    const GREEN: [u8; 4] = [0, 128, 0, 255];
+    // By number in an SVG document.
+    let data = svg_font(b"<svg id='glyph1'><path d='M0 0H100V-100H0Z' fill='var(--color0, lime)'/></svg>");
+    let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+    assert_eq!(font.palette_count(), 1);
+    let own = font.palette(0).unwrap();
+    assert_eq!(own.colors().collect::<Vec<_>>(), [[0, 0, 255, 255]]);
+    assert_eq!(font.palette(1), None);
+    assert_eq!(font.palette_use(0), PaletteUse::default());
+    let draw = |p: &FontPalette| {
+        let image = font.color_art_in(1, p, [0; 4]).unwrap().render(10.0, 0.0).unwrap();
+        pixel(&image, 5, -5)
+    };
+    assert_eq!(draw(&own), [0, 0, 255, 255]);
+    assert_eq!(draw(&FontPalette::new(&[GREEN])), GREEN);
+
+    // And in COLR shapes, gradients included.
+    let data = include_bytes!("assets/Noto-COLRv1-Subset.ttf");
+    let font = Font::from_bytes(data, 0, FontScaling::EmNormalized).unwrap();
+    let fire = font.glyph_index('\u{1f525}').unwrap();
+    let own = font.palette(0).unwrap();
+    let drawn = font.color_art(fire, 0, [0; 4]).unwrap().render(20.0, 0.0).unwrap();
+    let same = font
+        .color_art_in(fire, &own, [0; 4])
+        .unwrap()
+        .render(20.0, 0.0)
+        .unwrap();
+    assert_eq!(drawn, same);
+    let all = FontPalette::new(&vec![GREEN; own.colors().len()]);
+    let green = font
+        .color_art_in(fire, &all, [0; 4])
+        .unwrap()
+        .render(20.0, 0.0)
+        .unwrap();
+    let full = green.rgba.chunks(4).filter(|c| c[3] == 255);
+    assert!(full.clone().count() > 50);
+    assert!(full.into_iter().all(|c| c == GREEN));
+}
+
+#[test]
+fn palettes_say_which_background_they_are_for() {
+    // Version 1: three palettes of one color, then where each one's flags are.
+    let mut palettes = words(&[1, 1, 3, 3, 0, 30, 0, 1, 2, 0, 42, 0, 0, 0, 0]);
+    palettes.extend([[0, 0, 1, 255], [0, 0, 2, 255], [0, 0, 3, 255]].concat());
+    palettes.extend(words(&[0, 0, 0, 2, 0, 1]));
+    let data = sfnt(&[
+        (b"CPAL", palettes),
+        (b"head", {
+            let mut head = vec![0; 54];
+            head[18..20].copy_from_slice(&100u16.to_be_bytes());
+            head
+        }),
+        (b"hhea", vec![0; 36]),
+        (b"maxp", vec![0, 0, 0x50, 0, 0, 2]),
+    ]);
+    let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+    assert_eq!(font.palette_count(), 3);
+    let uses = [0, 1, 2, 3].map(|i| font.palette_use(i)).map(|u| (u.light, u.dark));
+    assert_eq!(uses, [(false, false), (false, true), (true, false), (false, false)]);
+    assert_eq!(font.palette(2).unwrap().colors().next(), Some([3, 0, 0, 255]));
 }
 
 #[test]

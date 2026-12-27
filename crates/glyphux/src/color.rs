@@ -11,7 +11,11 @@ mod art;
 #[cfg(feature = "font")]
 mod font;
 #[cfg(feature = "font")]
+mod palette;
+#[cfg(feature = "font")]
 pub use art::{ArtPaint, ArtStep, ColorArt, ColorImage, ColorPicture, ColorShapes};
+#[cfg(feature = "font")]
+pub use palette::{FontPalette, PaletteUse};
 
 pub use fields::{ColorField, ColorFieldConfig, ColorTile, TileMode};
 

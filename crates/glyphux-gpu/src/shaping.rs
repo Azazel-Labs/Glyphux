@@ -174,6 +174,11 @@ impl ShapingFont {
         font.color_art(glyph, palette, foreground)
     }
 
+    /// The font file it's of, for what this type doesn't have: its palettes, say.
+    pub fn file(&self) -> Option<OutlineFont<'_>> {
+        self.outlines()
+    }
+
     /// The glyph `c` maps to, through the shaper's own (cached) character map.
     pub fn glyph(&self, c: char) -> Option<u32> {
         match self.ascii.get(c as usize) {

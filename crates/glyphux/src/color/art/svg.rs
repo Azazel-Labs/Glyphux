@@ -4,7 +4,7 @@
 //! gradients, opacity, clip paths, masks, blend modes, style sheets with plain selectors, and the
 //! font's palettes. Patterns, filters, text and pictures among shapes are left out.
 
-use super::{Affine, ArtPaint, ArtStep, ColorArt, ColorLine, ColorPicture, ColorStop, Drawn, Extend};
+use super::{Affine, ArtPaint, ArtStep, ColorArt, ColorLine, ColorPicture, ColorStop, Colors, Drawn, Extend};
 use crate::io::decode_png;
 use crate::io::font::{Font, ttf_parser};
 use crate::io::png_decode::inflate;
@@ -25,7 +25,7 @@ const MAX_DEPTH: u32 = 64;
 const MAX_ELEMENTS: u32 = 20_000;
 
 /// The glyph's SVG artwork; `None` if it has none, or none that draws anything.
-pub fn art(font: &Font<'_>, id: u16, palette: u16, foreground: [u8; 4]) -> Option<ColorArt> {
+pub fn art(font: &Font<'_>, id: u16, palette: Colors<'_>, foreground: [u8; 4]) -> Option<ColorArt> {
     let face = font.face();
     let document = face.glyph_svg_image(ttf_parser::GlyphId(id))?.data;
     let unpacked;
@@ -43,7 +43,7 @@ pub fn art(font: &Font<'_>, id: u16, palette: u16, foreground: [u8; 4]) -> Optio
     let mut artist = Artist {
         tree: &tree,
         colors: Palette {
-            colors: palette_colors(face, palette).unwrap_or_default(),
+            colors: numbered(font, palette),
             sheet: &tree.sheet,
         },
         text: foreground.map(|v| f32::from(v) / 255.0),
@@ -93,18 +93,19 @@ fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
     inflate(rest, size)
 }
 
-fn palette_colors(face: &ttf_parser::Face<'_>, palette: u16) -> Option<Vec<[f32; 4]>> {
-    let table = face.raw_face().table(ttf_parser::Tag::from_bytes(b"CPAL"))?;
-    let short = |at: usize| Some(usize::from(u16::from_be_bytes(*table.get(at..)?.first_chunk()?)));
-    let (entries, palettes) = (short(2)?, short(4)?);
-    let records = u32::from_be_bytes(*table.get(8..)?.first_chunk()?) as usize;
-    if usize::from(palette) >= palettes {
-        return None;
-    }
-    let first = short(12 + 2 * usize::from(palette))?;
-    let colors = table.get(records.checked_add(4 * first)?..)?.get(..4 * entries)?;
-    let color = |c: &[u8]| [c[2], c[1], c[0], c[3]].map(|v| f32::from(v) / 255.0);
-    Some(colors.chunks_exact(4).map(color).collect())
+fn numbered(font: &Font<'_>, palette: Colors<'_>) -> Vec<[f32; 4]> {
+    let own;
+    let palette = match palette {
+        Colors::Given(palette) => palette,
+        Colors::Own(index) => match font.palette(index) {
+            Some(palette) => {
+                own = palette;
+                &own
+            }
+            None => return Vec::new(),
+        },
+    };
+    palette.colors().map(|c| c.map(|v| f32::from(v) / 255.0)).collect()
 }
 
 /// What the document's `style` elements say, without comments.

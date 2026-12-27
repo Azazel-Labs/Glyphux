@@ -5,12 +5,13 @@
 //! [`super::ColorField`] draws at any size from one texture, but only some artwork fits it. This
 //! takes all of it, a size at a time.
 
-use super::{Affine, ColorError, ColorLine, ColorStop, Extend, premultiply};
+use super::{Affine, ColorError, ColorLine, ColorStop, Extend, FontPalette, premultiply};
 use crate::io::decode_png;
 use crate::io::font::{Font, ttf_parser};
 use crate::io::png::encode_png;
 use crate::{Bounds, Contour, Edge, Segment, Shape, Vec2};
 use ttf_parser::colr::{self, CompositeMode, Painter};
+use ttf_parser::cpal;
 
 mod render;
 mod sbix;
@@ -155,6 +156,17 @@ impl Font<'_> {
     /// the text's sRGB color, for the few glyphs that use it. A glyph without color artwork is a
     /// [`ColorError::Unsupported`]: draw its outline.
     pub fn color_art(&self, id: u16, palette: u16, foreground: [u8; 4]) -> Result<ColorArt, ColorError> {
+        self.art(id, Colors::Own(palette), foreground)
+    }
+
+    /// [`Self::color_art`] in colors that needn't be the font's. Make it of as many
+    /// colors as the font's have ([`Self::palette`]): a glyph that asks for one past the last is
+    /// drawn without it, or is an error. Pictures have colors of their own whatever it is.
+    pub fn color_art_in(&self, id: u16, palette: &FontPalette, foreground: [u8; 4]) -> Result<ColorArt, ColorError> {
+        self.art(id, Colors::Given(palette), foreground)
+    }
+
+    fn art(&self, id: u16, palette: Colors<'_>, foreground: [u8; 4]) -> Result<ColorArt, ColorError> {
         let face = self.face();
         let glyph = ttf_parser::GlyphId(id);
         if face.is_color_glyph(glyph) {
@@ -186,11 +198,22 @@ impl Font<'_> {
         Ok(ColorArt::Picture(picture.scaled(self.enlarged())))
     }
 
-    fn color_shapes(&self, id: u16, palette: u16, foreground: [u8; 4]) -> Result<ColorShapes, ColorError> {
+    fn color_shapes(&self, id: u16, colors: Colors<'_>, foreground: [u8; 4]) -> Result<ColorShapes, ColorError> {
         let face = self.face();
-        if face.color_palettes().is_none_or(|n| palette >= n.get()) {
-            return Err(ColorError::Invalid("palette index"));
-        }
+        let (table, palette) = match colors {
+            Colors::Own(palette) => {
+                if face.color_palettes().is_none_or(|n| palette >= n.get()) {
+                    return Err(ColorError::Invalid("palette index"));
+                }
+                (face.tables().colr, palette)
+            }
+            Colors::Given(palette) => {
+                let shapes = face.raw_face().table(ttf_parser::Tag::from_bytes(b"COLR"));
+                let colors = cpal::Table::parse(palette.table());
+                (colors.zip(shapes).and_then(|(c, s)| colr::Table::parse(c, s)), 0)
+            }
+        };
+        let table = table.ok_or(ColorError::Invalid("COLR table"))?;
         let em = self.enlarged() / f64::from(face.units_per_em());
         let mut reader = Reader {
             font: self,
@@ -203,7 +226,8 @@ impl Font<'_> {
         };
         let [r, g, b, a] = foreground;
         let foreground = ttf_parser::RgbaColor::new(r, g, b, a);
-        let done = face.paint_color_glyph(ttf_parser::GlyphId(id), palette, foreground, &mut reader);
+        let coords = face.variation_coordinates();
+        let done = table.paint(ttf_parser::GlyphId(id), palette, &mut reader, coords, foreground);
         if let Some(error) = reader.error {
             return Err(error);
         }
@@ -230,6 +254,14 @@ impl ColorShapes {
             _ => None,
         })
     }
+}
+
+/// Where the colors a glyph has by number come from.
+#[derive(Clone, Copy)]
+enum Colors<'p> {
+    /// The font's palette of this index.
+    Own(u16),
+    Given(&'p FontPalette),
 }
 
 /// Left, bottom, right, top.
@@ -366,7 +398,7 @@ impl Reader<'_, '_> {
     }
 }
 
-impl<'a> Painter<'a> for Reader<'_, 'a> {
+impl<'a> Painter<'a> for Reader<'_, '_> {
     fn outline_glyph(&mut self, glyph: ttf_parser::GlyphId) {
         let Ok(mut glyph) = self.font.glyph_by_index(glyph.0) else {
             self.error = Some(ColorError::Invalid("outline glyph index"));
