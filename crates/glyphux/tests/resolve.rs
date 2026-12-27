@@ -40,6 +40,40 @@ fn crossing_squares_become_their_union() {
     }
 }
 
+/// Two parts of a stroke that share the corners where they join, one reaching into the other,
+/// as those of many Arabic letters do in a variable font: they cross nowhere, but the edges
+/// inside go.
+#[test]
+fn parts_that_share_corners_become_one() {
+    for desc in [
+        "{ 2,0; 2,1; 4,1; 4,0; # } { 2,0; 0,0; 0,1; 2,1; 2.5,0.5; # }",
+        // Both parts reach into the other.
+        "{ 2,0; 1.5,0.5; 2,1; 4,1; 4,0; # } { 2,0; 0,0; 0,1; 2,1; 2.5,0.5; # }",
+        // They only meet, along an edge.
+        "{ 2,0; 2,1; 4,1; 4,0; # } { 2,0; 0,0; 0,1; 2,1; # }",
+        // Curves, which leave the corners the way the other part's edges do.
+        "{ 2,0; 2,1; (3,1); 4,1; 4,0; (3,0); # } { 2,0; (1,0); 0,0; 0,1; (1,1); 2,1; 2.5,0.5; # }",
+    ] {
+        let mut s = shape(desc);
+        assert_eq!(s.merge_overlaps(FillRule::NonZero), Overlaps::Merged, "{desc}");
+        assert_eq!(s.contours.len(), 1, "{desc}");
+        assert_closed(&s);
+        assert!((area(&s) - 4.0).abs() < 1e-9, "{desc}: area {}", area(&s));
+    }
+}
+
+/// Squares that meet at a corner have nothing to merge, and come out oriented.
+#[test]
+fn contours_that_meet_at_a_corner_stay() {
+    let mut s = shape("{ 0,0; 0,1; 1,1; 1,0; # } { 1,1; 1,2; 2,2; 2,1; # }");
+    let before = s.clone();
+    assert_eq!(s.merge_overlaps(FillRule::NonZero), Overlaps::None);
+    assert_eq!(s, before);
+    s.contours[1].reverse();
+    assert_eq!(s.merge_overlaps(FillRule::NonZero), Overlaps::Merged);
+    assert!((area(&s) - 2.0).abs() < 1e-9, "area {}", area(&s));
+}
+
 #[test]
 fn a_covered_contour_is_dropped() {
     // Both turn the same way: the small square is inside the fill (winding 2).

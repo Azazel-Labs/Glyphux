@@ -73,6 +73,20 @@ impl Shape {
         // font's `M`), and the pieces wouldn't link.
         let mut cuts: Vec<Vec<(f64, Vec2)>> = vec![Vec::new(); segments.len()];
         let mut hits = Vec::new();
+        // Contours to look at edge by edge: those that are cut, or that meet another (or
+        // themselves) at a corner, where the outline can go from one to the other. The parts of
+        // a stroke in a variable font often share the corners where they join.
+        let mut crossed = vec![false; self.contours.len()];
+        let next: Vec<usize> = self
+            .contours
+            .iter()
+            .scan(0, |first, contour| {
+                let start = *first;
+                *first += contour.edges.len();
+                Some((start, contour.edges.len()))
+            })
+            .flat_map(|(start, n)| (0..n).map(move |k| start + (k + 1) % n))
+            .collect();
         // From left to right, so each segment only meets those that start before it ends.
         let mut by_left: Vec<usize> = (0..segments.len()).collect();
         by_left.sort_unstable_by(|&a, &b| boxes[a].0.x.total_cmp(&boxes[b].0.x));
@@ -80,7 +94,15 @@ impl Shape {
             let right = boxes[one].1.x + same;
             for &other in by_left[k + 1..].iter().take_while(|&&o| boxes[o].0.x <= right) {
                 let (i, j) = (one.min(other), one.max(other));
-                if !overlaps(boxes[i], boxes[j], same) || only_share_an_end(&segments[i].1, &segments[j].1) {
+                if !overlaps(boxes[i], boxes[j], same) {
+                    continue;
+                }
+                // Consecutive edges always meet, at the corner between them.
+                let consecutive = next[i] == j || next[j] == i;
+                if only_share_an_end(&segments[i].1, &segments[j].1) {
+                    if !consecutive {
+                        (crossed[segments[i].0], crossed[segments[j].0]) = (true, true);
+                    }
                     continue;
                 }
                 hits.clear();
@@ -111,18 +133,12 @@ impl Shape {
                     if !b_end {
                         cuts[j].push((t, at));
                     }
+                    if !(a_end && b_end && consecutive) {
+                        (crossed[segments[i].0], crossed[segments[j].0]) = (true, true);
+                    }
                 }
             }
         }
-        let crossed: Vec<bool> = {
-            let mut crossed = vec![false; self.contours.len()];
-            for (k, c) in cuts.iter().enumerate() {
-                if !c.is_empty() {
-                    crossed[segments[k].0] = true;
-                }
-            }
-            crossed
-        };
 
         let mut crossings = Vec::new();
         // Whether a piece separates filled from empty space; `Some(true)` if the fill is on
@@ -194,6 +210,7 @@ impl Shape {
                                 piece.reverse();
                             }
                             pieces.push(piece);
+                            changed |= flip;
                         }
                         None => changed = true,
                     }
