@@ -524,3 +524,59 @@ fn a_scaled_font_draws_its_artwork_as_big() {
         assert!(own.rgba.iter().zip(&twice.rgba).all(|(a, b)| a.abs_diff(*b) <= 1));
     }
 }
+
+/// A font whose glyph 1 is a square, and in color `deep` lists of paints in each other, each naming the next `copies`
+/// times, with a black square in the last.
+fn painted(deep: i32, copies: i32) -> Vec<u8> {
+    let mut glyf = words(&[1, 0, 0, 100, 100, 3, 0]);
+    glyf.extend([1; 4]);
+    glyf.extend(words(&[0, 100, 0, -100, 0, 0, 100, 0]));
+    let loca = words(&[0, 0, glyf.len() as i32 / 2]);
+    // The list of glyphs at 34 has one, whose paint is after its record; the list of layers follows.
+    let mut colr = words(&[1, 0, 0, 0, 0, 0, 0, 0, 34, 0, 50, 0, 0, 0, 0, 0, 0]);
+    let layers = deep * copies;
+    colr.extend(words(&[0, 1, 1, 0, 10]));
+    // Six bytes a list of paints: how many, and the first.
+    let list = |i: i32| [vec![1, copies as u8], words(&[0, i * copies])].concat();
+    colr.extend(list(0));
+    let after = 4 + 4 * layers;
+    colr.extend(words(&[0, layers]));
+    for i in 0..deep {
+        for _ in 0..copies {
+            colr.extend(words(&[0, after + 6 * i]));
+        }
+    }
+    for i in 1..deep {
+        colr.extend(list(i));
+    }
+    // The square's outline, 6 bytes on to its color.
+    colr.extend([10, 0, 0, 6, 0, 1, 2, 0, 0, 0x40, 0]);
+    let mut cpal = words(&[0, 1, 1, 1, 0, 14, 0]);
+    cpal.extend([0, 0, 0, 255]);
+    let mut head = vec![0; 54];
+    head[18..20].copy_from_slice(&100u16.to_be_bytes());
+    sfnt(&[
+        (b"COLR", colr),
+        (b"CPAL", cpal),
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", [words(&[1, 0, 80, -20]), vec![0; 28]].concat()),
+        (b"loca", loca),
+        (b"maxp", vec![0, 0, 0x50, 0, 0, 2]),
+    ])
+}
+
+#[test]
+fn glyphs_of_too_many_paints_are_errors() {
+    let art = |deep, copies| {
+        let data = painted(deep, copies);
+        let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+        let glyph = font.color_glyph_by_index(1, 0, [0, 0, 0, 255]).map(|g| g.layers.len());
+        (font.color_art(1, 0, [0, 0, 0, 255]).map(|_| ()), glyph)
+    };
+    assert_eq!(art(1, 1), (Ok(()), Ok(1)));
+    assert_eq!(art(5, 3), (Ok(()), Ok(243)));
+    // 2 to the 40th squares, which nobody could wait for.
+    let error = ColorError::Invalid("too many paints");
+    assert_eq!(art(40, 2), (Err(error.clone()), Err(error)));
+}

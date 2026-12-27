@@ -7,6 +7,7 @@ use crate::shape::Shape;
 mod gpos;
 mod kerning;
 mod parts;
+mod steps;
 
 /// The font parser, for what this module doesn't wrap (names, tables…) through
 /// [`Font::face`]. Its types are part of this crate's API: a new major version of
@@ -156,22 +157,33 @@ impl<'a> Font<'a> {
     }
 
     /// Loads a glyph by index. Glyphs without an outline (e.g. space) yield an empty shape, and so do those made of
-    /// other glyphs with more points together than a font can say its glyphs have (65,535).
+    /// other glyphs with more points together than a font can say its glyphs have (65,535), or of as much in CFF fonts.
     pub fn glyph_by_index(&self, id: u16) -> Result<Glyph, FontError> {
+        Ok(self.glyph_and_work(id)?.0)
+    }
+
+    /// The glyph, and what the parts of the font it's made of come to, besides its edges.
+    pub(crate) fn glyph_and_work(&self, id: u16) -> Result<(Glyph, u32), FontError> {
         if id >= self.face.number_of_glyphs() {
             return Err(FontError::MissingGlyph);
         }
         let gid = ttf_parser::GlyphId(id);
         let mut b = Builder::new(self.scale);
-        if !parts::too_many(&self.face, id) {
+        let work = if self.face.tables().glyf.is_some() {
+            parts::work(&self.face, id)
+        } else {
+            steps::work(&self.face, id)
+        };
+        if work.is_some() {
             self.face.outline_glyph(gid, &mut b);
         }
         let advance = self.face.glyph_hor_advance(gid).unwrap_or(0) as f64 * self.scale;
-        Ok(Glyph {
+        let glyph = Glyph {
             shape: b.into_shape(),
             advance,
             glyph_id: id,
-        })
+        };
+        Ok((glyph, work.unwrap_or(0)))
     }
 
     /// Every pair with nonzero kerning as `(left, right, adjustment)`, ordered by glyph ids.

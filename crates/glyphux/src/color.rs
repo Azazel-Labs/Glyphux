@@ -11,6 +11,8 @@ mod art;
 #[cfg(feature = "font")]
 mod font;
 #[cfg(feature = "font")]
+mod paints;
+#[cfg(feature = "font")]
 mod palette;
 #[cfg(feature = "font")]
 pub use art::{ArtPaint, ArtStep, ColorArt, ColorImage, ColorPicture, ColorShapes};

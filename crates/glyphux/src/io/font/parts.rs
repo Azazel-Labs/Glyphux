@@ -10,11 +10,11 @@ const PART: u32 = 16;
 /// How deep the parser follows parts.
 const DEEPEST: u8 = 32;
 
-/// Whether glyph `id` is made of so many parts or points that no font means it.
-pub(super) fn too_many(face: &Face<'_>, id: u16) -> bool {
+/// What glyph `id`'s parts come to: `None` when it's so much that no font means it.
+pub(super) fn work(face: &Face<'_>, id: u16) -> Option<u32> {
     let table = |tag| face.raw_face().table(Tag::from_bytes(tag));
     let (Some(glyf), Some(loca), Some(head)) = (table(b"glyf"), table(b"loca"), table(b"head")) else {
-        return false;
+        return Some(0);
     };
     let parts = Parts {
         glyf,
@@ -22,7 +22,8 @@ pub(super) fn too_many(face: &Face<'_>, id: u16) -> bool {
         long: u16_at(head, 50) == Some(1),
     };
     let mut left = MOST;
-    parts.count(id, 0, &mut left).is_none()
+    parts.count(id, 0, &mut left)?;
+    Some(MOST - left)
 }
 
 struct Parts<'a> {

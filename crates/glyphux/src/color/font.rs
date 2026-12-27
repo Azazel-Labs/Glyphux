@@ -1,4 +1,4 @@
-use super::{Affine, ColorError, ColorGlyph, ColorLayer, ColorLine, ColorStop, Extend, Paint, srgb_to_linear};
+use super::{Affine, ColorError, ColorGlyph, ColorLayer, ColorLine, ColorStop, Extend, Paint, paints, srgb_to_linear};
 use crate::io::font::{Font, ttf_parser};
 use crate::{Segment, Shape, Vec2};
 use ttf_parser::colr::{self, Painter};
@@ -37,10 +37,14 @@ impl Font<'_> {
             transforms: Vec::new(),
             clips: Vec::new(),
             pending: None,
+            work: 0,
             paints: Vec::new(),
             layers: Vec::new(),
             error: None,
         };
+        if paints::too_many(face, id) {
+            return Err(ColorError::Invalid("too many paints"));
+        }
         let result = face.paint_color_glyph(
             ttf_parser::GlyphId(id),
             palette,
@@ -76,6 +80,8 @@ struct Importer<'f, 'a> {
     transforms: Vec<Affine>,
     clips: Vec<Clip>,
     pending: Option<Shape>,
+    /// What the outlines came to so far.
+    work: usize,
     paints: Vec<Paint>,
     layers: Vec<ColorLayer>,
     error: Option<ColorError>,
@@ -180,10 +186,18 @@ impl Importer<'_, '_> {
 
 impl<'a> Painter<'a> for Importer<'_, 'a> {
     fn outline_glyph(&mut self, glyph: ttf_parser::GlyphId) {
-        let Ok(mut glyph) = self.font.glyph_by_index(glyph.0) else {
+        if self.error.is_some() {
+            return;
+        }
+        let Ok((mut glyph, work)) = self.font.glyph_and_work(glyph.0) else {
             self.error = Some(ColorError::Invalid("outline glyph index"));
             return;
         };
+        self.work += glyph.shape.contours.iter().map(|c| c.edges.len()).sum::<usize>() + work as usize;
+        if self.work > paints::MOST_WORK {
+            self.error = Some(ColorError::Invalid("outlines of too many parts"));
+            return;
+        }
         for edge in glyph.shape.contours.iter_mut().flat_map(|c| &mut c.edges) {
             let points: &mut [Vec2] = match &mut edge.segment {
                 Segment::Linear(p) => p,

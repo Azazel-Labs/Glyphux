@@ -5,7 +5,7 @@
 //! [`super::ColorField`] draws at any size from one texture, but only some artwork fits it. This
 //! takes all of it, a size at a time.
 
-use super::{Affine, ColorError, ColorLine, ColorStop, Extend, FontPalette, premultiply};
+use super::{Affine, ColorError, ColorLine, ColorStop, Extend, FontPalette, paints, premultiply};
 use crate::io::decode_png;
 use crate::io::font::{Font, ttf_parser};
 use crate::io::png::encode_png;
@@ -221,12 +221,16 @@ impl Font<'_> {
             transform: Affine([em, 0.0, 0.0, 0.0, em, 0.0]),
             transforms: Vec::new(),
             pending: None,
+            work: 0,
             drawn: Drawn::default(),
             error: None,
         };
         let [r, g, b, a] = foreground;
         let foreground = ttf_parser::RgbaColor::new(r, g, b, a);
         let coords = face.variation_coordinates();
+        if paints::too_many(face, id) {
+            return Err(ColorError::Invalid("too many paints"));
+        }
         let done = table.paint(ttf_parser::GlyphId(id), palette, &mut reader, coords, foreground);
         if let Some(error) = reader.error {
             return Err(error);
@@ -275,6 +279,8 @@ struct Reader<'f, 'a> {
     transforms: Vec<Affine>,
     /// An outline waiting to be a clip.
     pending: Option<Shape>,
+    /// What the outlines came to so far.
+    work: usize,
     drawn: Drawn,
     error: Option<ColorError>,
 }
@@ -400,10 +406,18 @@ impl Reader<'_, '_> {
 
 impl<'a> Painter<'a> for Reader<'_, '_> {
     fn outline_glyph(&mut self, glyph: ttf_parser::GlyphId) {
-        let Ok(mut glyph) = self.font.glyph_by_index(glyph.0) else {
+        if self.error.is_some() {
+            return;
+        }
+        let Ok((mut glyph, work)) = self.font.glyph_and_work(glyph.0) else {
             self.error = Some(ColorError::Invalid("outline glyph index"));
             return;
         };
+        self.work += glyph.shape.contours.iter().map(|c| c.edges.len()).sum::<usize>() + work as usize;
+        if self.work > paints::MOST_WORK {
+            self.error = Some(ColorError::Invalid("outlines of too many parts"));
+            return;
+        }
         let scale = self.font.metrics().em_size / f64::from(self.font.face().units_per_em());
         for edge in glyph.shape.contours.iter_mut().flat_map(|c| &mut c.edges) {
             let points: &mut [Vec2] = match &mut edge.segment {
