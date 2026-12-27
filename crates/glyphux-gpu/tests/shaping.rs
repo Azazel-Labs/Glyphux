@@ -122,3 +122,59 @@ fn split_runs_fall_back_per_character() {
     let fonts: Vec<(usize, &str)> = runs.iter().map(|(f, r)| (*f, &text[r.clone()])).collect();
     assert_eq!(fonts, [(0, "Hi "), (1, "تكبير."),]);
 }
+
+/// Letters and digits go to the first font that has them, whichever the one before them is in;
+/// punctuation stays where it is.
+#[test]
+fn letters_take_the_first_font_that_has_them() {
+    let has = |f: usize, c: char| match f {
+        0 => c.is_ascii_uppercase(),
+        1 => c.is_ascii_lowercase(),
+        _ => true,
+    };
+    let text = "A1b?C-d";
+    let runs = glyphux_gpu::split_runs_with(3, text, has);
+    let fonts: Vec<(usize, &str)> = runs.iter().map(|(f, r)| (*f, &text[r.clone()])).collect();
+    assert_eq!(
+        fonts,
+        [(0, "A"), (2, "1"), (1, "b"), (2, "?"), (0, "C"), (2, "-"), (1, "d")]
+    );
+}
+
+/// A font scaled up shapes, measures and draws as it would at that size, whether text takes the
+/// ASCII shortcut or not, and at a point of its design space too.
+#[test]
+fn a_scaled_font_is_as_big_at_every_size() {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let wght = [("wght", 800.0)];
+    let own = font(0, "InterVariable-Latin.ttf").with_variations(1, &wght);
+    let big = font(0, "InterVariable-Latin.ttf")
+        .with_variations(1, &wght)
+        .scaled(2, 1.5);
+    let mut shaper = Shaper::new();
+    for text in ["AVATAR", "Ta->b caf\u{e9}"] {
+        let (a, b) = (shaper.shape_line(&own, text), shaper.shape_line(&big, text));
+        assert!(near(a.width * 1.5, b.width), "{text}: {} {}", a.width, b.width);
+        for (a, b) in a.glyphs.iter().zip(&b.glyphs) {
+            assert_eq!(a.glyph, b.glyph);
+            assert!(near(a.x * 1.5, b.x) && near(a.advance * 1.5, b.advance));
+        }
+    }
+    let (a, b) = (own.metrics(), big.metrics());
+    assert!((a.ascender * 1.5 - b.ascender).abs() < 1e-6 && (a.line_height * 1.5 - b.line_height).abs() < 1e-6);
+    let glyph = own.glyph('A').unwrap();
+    let (a, b) = (
+        own.outline(glyph).unwrap().bounds(),
+        big.outline(glyph).unwrap().bounds(),
+    );
+    assert!((a.top * 1.5 - b.top).abs() < 1e-6 && (a.right * 1.5 - b.right).abs() < 1e-6);
+    // Metrics of its own leave its glyphs alone.
+    let mut metrics = big.metrics();
+    metrics.ascender = 2.0;
+    let tall = font(0, "InterVariable-Latin.ttf")
+        .with_variations(1, &wght)
+        .scaled(2, 1.5)
+        .with_metrics(metrics);
+    assert_eq!(tall.metrics().ascender, 2.0);
+    assert_eq!(tall.outline(glyph).unwrap().bounds(), b);
+}

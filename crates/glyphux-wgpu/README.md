@@ -285,7 +285,8 @@ to get visual runs, splits them by script, and shapes each piece with its direct
 script and the rest of the line as context. Glyph outlines come from the same file through
 glyphux's loader, so the shaper's glyph ids index the atlas directly.
 
-* `ShapingFont::new(id, data, index)`, `.with_variations(id, &[("wght", 700.0)])`.
+* `ShapingFont::new(id, data, index)`, `.with_variations(id, &[("wght", 700.0)])`, `.scaled(id, 1.1)` for a font
+  drawn bigger at every size, `.with_metrics(metrics)` for lines of another height.
 * `Shaper::shape_line(&font, text) -> ShapedLine` (glyph ids, clusters, positions in em, in
   visual order); `text::layout_shaped` places one; `text::layout_text` does several `\n`
   separated lines with start/end/center alignment (start = right for RTL paragraphs).

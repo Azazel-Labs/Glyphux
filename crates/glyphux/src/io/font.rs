@@ -60,6 +60,8 @@ pub struct Glyph {
 pub struct Font<'a> {
     face: ttf_parser::Face<'a>,
     scale: f64,
+    /// How much bigger than the file has it: see [`Font::scaled`].
+    enlarged: f64,
     /// The GPOS `kern` feature's lookups; empty when kerning comes from the `kern` table.
     kern_lookups: Vec<u16>,
 }
@@ -73,6 +75,7 @@ impl<'a> Font<'a> {
         Ok(Font {
             face,
             scale,
+            enlarged: 1.0,
             kern_lookups,
         })
     }
@@ -90,6 +93,20 @@ impl<'a> Font<'a> {
         // Feature variations can swap the `kern` feature for another at this instance.
         self.kern_lookups = gpos::kern_lookups(&self.face);
         set
+    }
+
+    /// The font drawn `by` times as big at every size: its outlines, color artwork, advances,
+    /// kerning and metrics. CSS's `size-adjust` and `font-size-adjust` are this.
+    #[must_use]
+    pub fn scaled(mut self, by: f64) -> Self {
+        self.scale *= by;
+        self.enlarged *= by;
+        self
+    }
+
+    /// How much bigger [`Self::scaled`] made it: 1 for a font as its file has it.
+    pub(crate) fn enlarged(&self) -> f64 {
+        self.enlarged
     }
 
     /// The underlying `ttf-parser` face.

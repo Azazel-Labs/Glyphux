@@ -430,3 +430,32 @@ fn svg_glyphs_that_are_packed_or_pictures() {
         assert!(i.rgba.chunks(4).all(|c| c == [255, 0, 0, 255]));
     }
 }
+
+#[test]
+fn a_scaled_font_draws_its_artwork_as_big() {
+    let png = encode_png(20, 10, 4, &[255, 0, 0, 255].repeat(200));
+    let drawing = b"<svg id='glyph1'><path d='M10 0H60V-80H10Z' fill='red'/></svg>";
+    let noto = include_bytes!("assets/Noto-COLRv1-Subset.ttf").to_vec();
+    let fire = Font::from_bytes(&noto, 0, FontScaling::EmNormalized)
+        .unwrap()
+        .glyph_index('\u{1f525}')
+        .unwrap();
+    let fonts = [
+        (picture_font("sbix", &png, [2, -4]), 1),
+        (picture_font("CBDT", &png, [2, -4]), 1),
+        (svg_font(drawing), 1),
+        (noto, fire),
+    ];
+    for (data, glyph) in fonts {
+        let art = |by: f64| {
+            let font = Font::from_bytes(&data, 0, FontScaling::EmNormalized).unwrap();
+            font.scaled(by).color_art(glyph, 0, [0; 4]).unwrap()
+        };
+        let (own, twice) = (art(1.0).render(40.0, 0.0).unwrap(), art(2.0).render(20.0, 0.0).unwrap());
+        assert_eq!(
+            (own.x, own.y, own.width, own.height),
+            (twice.x, twice.y, twice.width, twice.height)
+        );
+        assert!(own.rgba.iter().zip(&twice.rgba).all(|(a, b)| a.abs_diff(*b) <= 1));
+    }
+}

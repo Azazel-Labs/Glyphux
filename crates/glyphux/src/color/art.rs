@@ -174,15 +174,16 @@ impl Font<'_> {
             .filter(|i| i.format == ttf_parser::RasterImageFormat::PNG && i.pixels_per_em > 0);
         let Some(image) = image else {
             return sbix::picture(face, id)
-                .map(ColorArt::Picture)
+                .map(|p| ColorArt::Picture(p.scaled(self.enlarged())))
                 .ok_or(ColorError::Unsupported("glyph has no color artwork"));
         };
         let ppem = f64::from(image.pixels_per_em);
-        Ok(ColorArt::Picture(ColorPicture {
+        let picture = ColorPicture {
             png: image.data.to_vec(),
             ppem,
             origin: [image.x, image.y].map(|v| f64::from(v) / ppem),
-        }))
+        };
+        Ok(ColorArt::Picture(picture.scaled(self.enlarged())))
     }
 
     fn color_shapes(&self, id: u16, palette: u16, foreground: [u8; 4]) -> Result<ColorShapes, ColorError> {
@@ -190,7 +191,7 @@ impl Font<'_> {
         if face.color_palettes().is_none_or(|n| palette >= n.get()) {
             return Err(ColorError::Invalid("palette index"));
         }
-        let em = 1.0 / f64::from(face.units_per_em());
+        let em = self.enlarged() / f64::from(face.units_per_em());
         let mut reader = Reader {
             font: self,
             palette,
@@ -208,6 +209,17 @@ impl Font<'_> {
         }
         done.ok_or(ColorError::Invalid("malformed COLR paint graph"))?;
         Ok(reader.drawn.shapes(false))
+    }
+}
+
+impl ColorPicture {
+    /// The picture drawn `by` times as big.
+    fn scaled(self, by: f64) -> ColorPicture {
+        ColorPicture {
+            ppem: self.ppem / by,
+            origin: self.origin.map(|v| v * by),
+            ..self
+        }
     }
 }
 

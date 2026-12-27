@@ -21,13 +21,15 @@ pub use harfrust;
 /// A font prepared for shaping (and for loading the outlines of the glyphs it shapes to).
 pub struct ShapingFont {
     /// Id used in the atlas' [`crate::GlyphKey`]s and to find [`Shaper`]'s cached plans;
-    /// unique per font *and* variation instance.
+    /// unique per font *and* variation instance *and* scale.
     pub id: u32,
     data: Arc<Vec<u8>>,
     index: u32,
     variations: Vec<([u8; 4], f32)>,
     instance: harfrust::Font,
     units_per_em: f32,
+    /// See [`Self::scaled`].
+    scale: f32,
     metrics: FontMetrics,
     /// The glyph each ASCII character maps to, [`NO_GLYPH`] for none: looked up for every
     /// character of most text, to choose its font.
@@ -60,6 +62,7 @@ impl ShapingFont {
             variations: Vec::new(),
             instance,
             units_per_em,
+            scale: 1.0,
             metrics,
             ascii,
         })
@@ -84,6 +87,28 @@ impl ShapingFont {
         self
     }
 
+    /// The same font drawn `by` times as big at every size, as CSS's `size-adjust` has it: its
+    /// outlines, color artwork, advances and metrics. Give it its own `id`: its glyphs differ.
+    #[must_use]
+    pub fn scaled(mut self, id: u32, by: f32) -> Self {
+        self.id = id;
+        self.scale *= by;
+        self.units_per_em /= by;
+        if let Some(f) = self.outlines() {
+            self.metrics = f.metrics();
+        }
+        self
+    }
+
+    /// The same font with `metrics` (in em) for its own, as CSS's `ascent-override` and its
+    /// like have it: lines are as tall as they say. Its glyphs stay the same, so its `id` can.
+    /// Do this last: [`Self::with_variations`] and [`Self::scaled`] read the file's again.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: FontMetrics) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
     /// The outline loader: parses the font's tables again (a few microseconds), which is
     /// fine for loading the outline of a glyph new to the atlas, not for per-character work.
     fn outlines(&self) -> Option<OutlineFont<'_>> {
@@ -91,9 +116,10 @@ impl ShapingFont {
         for (tag, v) in &self.variations {
             f.set_variation(std::str::from_utf8(tag).ok()?, *v);
         }
-        Some(f)
+        Some(f.scaled(f64::from(self.scale)))
     }
 
+    /// How many of the font's units an em is, at its scale.
     pub fn units_per_em(&self) -> f32 {
         self.units_per_em
     }
@@ -197,10 +223,10 @@ pub struct ShapedLine {
 const PLAN_CACHE: usize = 32;
 
 /// Splits `text` into runs by font for font fallback, as byte ranges with the index of the
-/// font in `fonts` (tried in order; the first is the primary): letters, digits and
-/// whitespace go to the primary font if it has them; anything else stays in the current
-/// run's font if that has it, else goes to the first font that has it (the primary if none
-/// does). Shape each run in its font ([`Shaper::shape_line`]) and place them one after another.
+/// font in `fonts` (tried in order; the first is the primary): letters and digits go to the
+/// first font that has them, and whitespace to the primary if it does; anything else stays in
+/// the current run's font if that has it, else goes to the first font that has it (the primary
+/// if none does). Shape each run in its font ([`Shaper::shape_line`]) and place them one after another.
 pub fn split_runs(fonts: &[&ShapingFont], text: &str) -> Vec<(usize, std::ops::Range<usize>)> {
     split_runs_with(fonts.len(), text, |f, c| fonts[f].has_glyph(c))
 }
@@ -232,6 +258,8 @@ pub(crate) fn split_runs_into(
         let current = runs.last().map(|r| r.0);
         let f = if (c.is_alphanumeric() || c.is_whitespace()) && has(0, c) {
             0
+        } else if c.is_alphanumeric() {
+            (1..count).find(|&f| has(f, c)).unwrap_or(0)
         } else if let Some(f) = current.filter(|&f| has(f, c)) {
             f
         } else {

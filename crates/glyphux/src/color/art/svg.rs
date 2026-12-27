@@ -57,7 +57,8 @@ pub fn art(font: &Font<'_>, id: u16, palette: u16, foreground: [u8; 4]) -> Optio
         elements: 0,
     };
     // Down in the document is up here, from the baseline.
-    let to_em = Affine([1.0 / em, 0.0, 0.0, 0.0, -1.0 / em, 0.0]);
+    let scale = font.enlarged() / em;
+    let to_em = Affine([scale, 0.0, 0.0, 0.0, -scale, 0.0]);
     artist.element(0, &Style::default(), to_em);
     if artist.elements > MAX_ELEMENTS {
         return None;
