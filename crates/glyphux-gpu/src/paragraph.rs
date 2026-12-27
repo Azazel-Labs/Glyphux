@@ -324,6 +324,8 @@ pub(crate) struct Scratch {
     pieces: Vec<(Range<usize>, usize)>,
     /// Lines broken again from a line's start, at the room [`Band`]s leave it.
     rest: Vec<Range<usize>>,
+    /// Where the spans have inline edges ([`edges_into`]).
+    edges: Vec<usize>,
     /// A line's glyphs at its top or bottom, with how far each piece reaches above and below its baseline.
     aligned: Vec<Aligned>,
 }
@@ -432,6 +434,7 @@ pub fn layout_into(
         style,
         bands: &[],
         shortcuts: true,
+        ordered: ordered(spans),
     };
     lay_out(shaper, &input, can_draw, out);
 }
@@ -459,6 +462,7 @@ pub fn layout_around_into(
         style,
         bands: if style.width.is_some() { bands } else { &[] },
         shortcuts: true,
+        ordered: ordered(spans),
     };
     lay_out(shaper, &input, can_draw, out);
 }
@@ -474,6 +478,8 @@ struct Input<'a> {
     /// Where lines are set narrower: empty without a width.
     bands: &'a [Band],
     shortcuts: bool,
+    /// Whether the spans are in the text's order, none over another ([`ordered`]).
+    ordered: bool,
 }
 
 fn lay_out(
@@ -495,6 +501,7 @@ fn lay_out(
     let language = shaper.language.clone();
     shaper.speak(input.spans[0].language.as_ref().or(language.as_ref()));
     let top = simple_ascii(shaper, &mut scratch, input, &mut can_draw, out).unwrap_or_else(|| {
+        edges_into(input.spans, &mut scratch.edges);
         let mut top = 0.0f32;
         let mut start = 0;
         for para in text.split('\n') {
@@ -555,6 +562,7 @@ fn simple_ascii(
         style,
         bands,
         shortcuts,
+        ..
     } = *input;
     let [span] = spans else { return None };
     if !shortcuts
@@ -865,37 +873,41 @@ fn wrap_ascii(
     Some(top)
 }
 
-/// The span that styles byte `i`.
-fn span_at(spans: &[Span], i: usize) -> usize {
-    spans.iter().position(|s| s.range.contains(&i)).unwrap_or(0)
+/// Whether `spans` are in the text's order, none over another, as they usually are.
+fn ordered(spans: &[Span]) -> bool {
+    spans.windows(2).all(|w| w[0].range.end <= w[1].range.start)
 }
 
-/// The bytes of the paragraph `para` around `piece` that its letters may join: up to the nearest inline edges
-/// ([`Span::edges`]), as CSS has letters join across an inline element's ends unless something is between them. That
-/// lines break doesn't matter: a word broken inside keeps the shapes it has whole.
-fn joinable(spans: &[Span], para: &Range<usize>, piece: &Range<usize>) -> Range<usize> {
-    let mut around = 0..para.end - para.start;
-    let mut edge = |at: usize| {
-        if at < para.start || at > para.end {
-            return;
-        }
-        let at = at - para.start;
-        if at <= piece.start {
-            around.start = around.start.max(at);
-        }
-        if at >= piece.end {
-            around.end = around.end.min(at);
-        }
-    };
-    for s in spans {
-        if s.edges[0] != 0.0 {
-            edge(s.range.start);
-        }
-        if s.edges[1] != 0.0 {
-            edge(s.range.end);
-        }
+/// The span that styles byte `i`: the first that has it. Those that are [`ordered`] aren't all gone through.
+fn span_at(spans: &[Span], ordered: bool, i: usize) -> usize {
+    if !ordered {
+        return spans.iter().position(|s| s.range.contains(&i)).unwrap_or(0);
     }
-    around
+    let k = spans.partition_point(|s| s.range.end <= i);
+    let found = spans.get(k).is_some_and(|s| s.range.contains(&i));
+    if found { k } else { 0 }
+}
+
+/// The bytes of the paragraph `para` around `piece` that its letters may join: up to the nearest of `edges`, the
+/// spans' inline edges in order ([`edges_into`]), as CSS has letters join across an inline element's ends unless something is between them. That
+/// lines break doesn't matter: a word broken inside keeps the shapes it has whole.
+fn joinable(edges: &[usize], para: &Range<usize>, piece: &Range<usize>) -> Range<usize> {
+    let before = edges.partition_point(|&e| e <= para.start + piece.start);
+    let after = edges.partition_point(|&e| e < para.start + piece.end);
+    let start = before.checked_sub(1).map_or(para.start, |k| edges[k].max(para.start));
+    let end = edges.get(after).map_or(para.end, |&e| e.min(para.end));
+    start - para.start..end - para.start
+}
+
+/// Where `spans` have inline edges ([`Span::edges`]), in the text's order.
+fn edges_into(spans: &[Span], out: &mut Vec<usize>) {
+    out.clear();
+    for s in spans {
+        let [start, end] = s.edges.map(|e| e != 0.0);
+        out.extend(start.then_some(s.range.start));
+        out.extend(end.then_some(s.range.end));
+    }
+    out.sort_unstable();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -916,11 +928,12 @@ fn layout_paragraph(
         style,
         bands,
         shortcuts,
+        ordered,
     } = *input;
     let t = &text[para.clone()];
     if t.is_empty() {
         // An empty paragraph still takes a line, in its span's size.
-        let span = &spans[span_at(spans, para.start.min(text.len().saturating_sub(1)))];
+        let span = &spans[span_at(spans, ordered, para.start.min(text.len().saturating_sub(1)))];
         let font = fonts[span.fonts.min(fonts.len() - 1)][0];
         let (ascent, height) = span_extents(font, span, style);
         let n = out.glyphs.len();
@@ -941,7 +954,7 @@ fn layout_paragraph(
     sc.items.clear();
     let mut i = para.start;
     while i < para.end {
-        let s = span_at(spans, i);
+        let s = span_at(spans, ordered, i);
         let end = if spans[s].range.contains(&i) {
             spans[s].range.end.min(para.end)
         } else {
@@ -995,7 +1008,6 @@ fn layout_paragraph(
     };
     let bpara = bidi.as_ref().map(|b| b.paragraphs[0].clone());
     let rtl = bpara.as_ref().is_some_and(|p| p.level.is_rtl());
-    let edged = spans.iter().any(|s| s.edges != [0.0; 2]);
     let level_rtl = |i: usize| bidi.as_ref().is_some_and(|b| b.levels[i].is_rtl());
     // Advance (pixels) per byte offset, measured on the whole paragraph shaped item by item.
     sc.advance.clear();
@@ -1027,11 +1039,7 @@ fn layout_paragraph(
             let first = sc.measured.len();
             let rtl = level_rtl(piece.start);
             let bytes = para.start + piece.start..para.start + piece.end;
-            let around = if edged {
-                joinable(spans, &para, &piece)
-            } else {
-                0..t.len()
-            };
+            let around = joinable(&sc.edges, &para, &piece);
             shaper.shape_piece(font, t, piece, around, rtl, script, 0.0, &mut sc.measured);
             let piece = &sc.measured[first..];
             for (i, g) in piece.iter().enumerate() {
@@ -1066,7 +1074,7 @@ fn layout_paragraph(
     let strut = (!bands.is_empty()).then(|| {
         style.strut.map_or_else(
             || {
-                let span = &spans[span_at(spans, para.start)];
+                let span = &spans[span_at(spans, ordered, para.start)];
                 span_extents(fonts[span.fonts.min(fonts.len() - 1)][0], span, style).1
             },
             |s| s.above + s.below,
@@ -1166,7 +1174,11 @@ fn layout_paragraph(
         for run in runs.iter().cloned() {
             let run_rtl = levels.get(run.start).is_some_and(unicode_bidi::Level::is_rtl);
             sc.pieces.clear();
-            sc.pieces.extend(sc.items.iter().enumerate().filter_map(|(k, item)| {
+            // The run's items, not all of a long paragraph for each line of it: they're in the text's order.
+            let from = sc.items.partition_point(|i| i.range.end - para.start <= run.start);
+            let items = sc.items.iter().enumerate().skip(from);
+            let items = items.take_while(|(_, i)| i.range.start - para.start < run.end);
+            sc.pieces.extend(items.filter_map(|(k, item)| {
                 let a = (item.range.start - para.start).max(run.start);
                 let b = (item.range.end - para.start).min(run.end);
                 (a < b).then_some((a..b, k))
@@ -1193,7 +1205,7 @@ fn layout_paragraph(
                 }
                 for (r, script) in sc.scripts.iter().cloned() {
                     sc.glyphs.clear();
-                    let around = if edged { joinable(spans, &para, &r) } else { 0..t.len() };
+                    let around = joinable(&sc.edges, &para, &r);
                     shaper.shape_piece(font, t, r, around, run_rtl, script, 0.0, &mut sc.glyphs);
                     pen = place(out, t, &sc.glyphs, item, span, fonts.len(), pen, para.start);
                 }
@@ -1415,6 +1427,7 @@ mod tests {
                 style,
                 bands: &[],
                 shortcuts: true,
+                ordered: ordered(spans),
             };
             lay_out(&mut shaper, &input, ShapingFont::has_glyph, &mut out);
             out.glyphs.clear();
@@ -1602,6 +1615,7 @@ mod tests {
                     style: &style,
                     bands: &[],
                     shortcuts,
+                    ordered: shortcuts && ordered(&spans),
                 };
                 let (mut slow, mut fast) = (Paragraphs::default(), Paragraphs::default());
                 lay_out(&mut shaper, &input(false), ShapingFont::has_glyph, &mut slow);
@@ -1727,6 +1741,46 @@ mod tests {
         assert!(width("n o") > plain + 3.0);
     }
 
+    /// Spans and edges looked up by their order are those found by going through all of them.
+    #[test]
+    fn spans_and_edges_are_found_by_their_order() {
+        let span = |range: Range<usize>, edges: [f32; 2]| Span {
+            range,
+            edges,
+            ..Span::default()
+        };
+        let apart = [
+            span(1..3, [0.0; 2]),
+            span(3..3, [2.0, 0.0]),
+            span(3..6, [0.0, 1.0]),
+            span(8..9, [1.0, -1.0]),
+        ];
+        let over = [span(4..9, [1.0, 0.0]), span(0..6, [0.0, 3.0])];
+        assert!(ordered(&apart) && !ordered(&over));
+        for spans in [&apart[..], &over[..]] {
+            for i in 0..12 {
+                assert_eq!(span_at(spans, ordered(spans), i), span_at(spans, false, i), "{i}");
+            }
+            let mut edges = Vec::new();
+            edges_into(spans, &mut edges);
+            let is_edge = |i: usize| {
+                let at =
+                    |s: &Span| (s.edges[0] != 0.0 && s.range.start == i) || (s.edges[1] != 0.0 && s.range.end == i);
+                spans.iter().any(at)
+            };
+            for para in [0..10, 2..7, 3..6] {
+                let len = para.end - para.start;
+                for a in 0..len {
+                    for b in a + 1..=len {
+                        let from = (0..=a).rev().find(|&i| is_edge(para.start + i)).unwrap_or(0);
+                        let to = (b..=len).find(|&i| is_edge(para.start + i)).unwrap_or(len);
+                        assert_eq!(joinable(&edges, &para, &(a..b)), from..to, "{a}..{b} of {para:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// The shortcuts (glyphs reused from measuring, no bidi analysis for left-to-right text)
     /// lay out exactly what the general path does, with one shaper reused throughout.
     #[test]
@@ -1841,6 +1895,7 @@ mod tests {
                             style,
                             bands: &[],
                             shortcuts,
+                            ordered: shortcuts && ordered(spans),
                         };
                         let mut slow = Paragraphs::default();
                         lay_out(&mut shaper, &input(false), ShapingFont::has_glyph, &mut slow);

@@ -86,6 +86,7 @@ fn explicit_line_metrics_agree_with_and_without_shortcuts() {
                         style: &style,
                         bands: &[],
                         shortcuts,
+                        ordered: shortcuts && ordered(&spans),
                     };
                     lay_out(&mut shaper, &input(false), ShapingFont::has_glyph, &mut expected);
                     lay_out(&mut shaper, &input(true), ShapingFont::has_glyph, &mut actual);

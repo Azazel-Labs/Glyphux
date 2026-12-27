@@ -1,7 +1,7 @@
 //! Per-span whitespace and allocation-free merging of Unicode and preserved-space breaks.
 
 use super::linebreak::{Break, Breaks, LineBreaking};
-use super::{BreakWords, Span, span_at};
+use super::{BreakWords, Span, ordered, span_at};
 use std::ops::Range;
 
 /// Treatment of spaces already preserved by the caller. This does not collapse text,
@@ -25,11 +25,17 @@ pub enum SpaceHandling {
 pub(super) struct SpacePolicy<'a> {
     spans: &'a [Span],
     offset: usize,
+    /// Whether the spans are [`ordered`].
+    ordered: bool,
 }
 
 impl<'a> SpacePolicy<'a> {
     pub(super) fn new(spans: &'a [Span], offset: usize) -> Self {
-        Self { spans, offset }
+        Self {
+            spans,
+            offset,
+            ordered: ordered(spans),
+        }
     }
     pub(super) fn shifted(self, by: usize) -> Self {
         Self {
@@ -38,7 +44,7 @@ impl<'a> SpacePolicy<'a> {
         }
     }
     pub(super) fn at(self, byte: usize) -> SpaceHandling {
-        self.spans[span_at(self.spans, self.offset + byte)].spaces
+        self.spans[span_at(self.spans, self.ordered, self.offset + byte)].spaces
     }
     pub(super) fn trailing_start(self, text: &str, range: Range<usize>) -> usize {
         let mut end = range.end;
@@ -85,7 +91,7 @@ impl<'a> SpacePolicy<'a> {
         let Some(before) = text[..o].chars().next_back() else {
             return true;
         };
-        let nowrap = |byte: usize| self.spans[span_at(self.spans, self.offset + byte)].nowrap;
+        let nowrap = |byte: usize| self.spans[span_at(self.spans, self.ordered, self.offset + byte)].nowrap;
         !nowrap(o - before.len_utf8()) || (!separator(before) && o < text.len() && !nowrap(o))
     }
     fn breaks<'b>(self, text: &'b str) -> impl Iterator<Item = (usize, Break)> + 'b
@@ -93,7 +99,8 @@ impl<'a> SpacePolicy<'a> {
         'a: 'b,
     {
         let ruled = self.spans.iter().any(|s| s.breaking != LineBreaking::default());
-        let rules = ruled.then_some(move |byte: usize| self.spans[span_at(self.spans, self.offset + byte)].breaking);
+        let rules = ruled
+            .then_some(move |byte: usize| self.spans[span_at(self.spans, self.ordered, self.offset + byte)].breaking);
         let mut unicode = Breaks::new(text, rules).peekable();
         let extra = self.spans.iter().any(|s| s.spaces == SpaceHandling::BreakSpaces);
         let mut spaces = extra

@@ -144,6 +144,15 @@ impl Ascii {
         ascii
     }
 
+    /// This analysis with no pairs measured, as [`Ascii::new`] makes it: for text in another language, which may kern
+    /// otherwise.
+    pub(crate) fn unpaired(&self) -> Ascii {
+        Ascii {
+            pairs: Default::default(),
+            ..*self
+        }
+    }
+
     /// Takes the pairs `other`, an analysis of the same font with the same features, measured
     /// and this one hasn't.
     pub(crate) fn learn(&mut self, other: &Ascii) {
@@ -987,8 +996,8 @@ mod tests {
 
     /// The glyphs remembered for ASCII are the character map's, in a variable instance too.
     /// A shaper starts from the pairs earlier shapers measured in the same font file, face and
-    /// design-space point, with the same features and language, whatever ids they gave it,
-    /// and from nothing for any other.
+    /// design-space point, with the same features and a language that shapes the same,
+    /// whatever ids they gave it, and from no pairs for any other.
     #[test]
     fn shapers_share_the_pairs_they_measured() {
         let path = format!(
@@ -1019,7 +1028,10 @@ mod tests {
         assert!(!known(&mut other, &regular(7), b"AV"), "other features");
         let mut turkish = Shaper::new();
         turkish.language = Some("tr".parse().unwrap());
-        assert!(!known(&mut turkish, &regular(7), b"AV"), "another language");
+        assert!(
+            known(&mut turkish, &regular(7), b"AV"),
+            "another language, which the font has nothing for"
+        );
         // Another copy of the bytes is another font as far as sharing goes.
         let copy = ShapingFont::new(10, Arc::new(data.as_ref().clone()), 0).unwrap();
         assert!(!known(&mut Shaper::new(), &copy, b"AV"));

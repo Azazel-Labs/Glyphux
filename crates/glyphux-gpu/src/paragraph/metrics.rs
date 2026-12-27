@@ -35,13 +35,17 @@ pub(super) fn line_extents(
 impl LineFit {
     pub(super) fn finish(mut self, aligned: &[Aligned], input: &Input<'_>, start: usize) -> (f32, f32) {
         let Input {
-            style, spans, fonts, ..
+            style,
+            spans,
+            fonts,
+            ordered,
+            ..
         } = *input;
         if let Some(strut) = style.strut {
             self.reach(strut.above, strut.below);
         } else if self.needs_strut || !aligned.is_empty() {
             // Legacy callers use the paragraph's first span as their implicit strut.
-            let span = &spans[span_at(spans, start)];
+            let span = &spans[span_at(spans, ordered, start)];
             let (above, height) = span_extents(fonts[span.fonts.min(fonts.len() - 1)][0], span, style);
             self.reach(above, height - above);
         }

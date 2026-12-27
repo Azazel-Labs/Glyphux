@@ -14,6 +14,9 @@ use glyphux::io::font::{Font as OutlineFont, FontMetrics, FontScaling};
 use harfrust::{Buffer, BufferFlags, Direction, Feature, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont};
 use unicode_bidi::BidiInfo;
 
+use read_fonts::tables::layout::{ScriptList, ScriptRecord};
+use read_fonts::{ReadError, TableProvider};
+
 use crate::ascii::AsciiScript;
 
 pub use harfrust;
@@ -34,6 +37,27 @@ pub struct ShapingFont {
     /// The glyph each ASCII character maps to, [`NO_GLYPH`] for none: looked up for every
     /// character of most text, to choose its font.
     ascii: Box<[u32; 128]>,
+    /// Whether it may shape text by its language ([`by_language`]).
+    by_language: bool,
+}
+
+/// Whether `font` may shape text by its language: it has shapes or kerning for one, or Apple's tables, which may say
+/// so in ways of their own.
+fn by_language(font: &harfrust::Font) -> bool {
+    let tables = font.tables();
+    let any = |scripts: Result<ScriptList<'_>, ReadError>| match scripts {
+        Ok(list) => {
+            let data = list.offset_data();
+            let has = |r: &ScriptRecord| r.script(data).map_or(true, |s| s.lang_sys_count() > 0);
+            list.script_records().iter().any(has)
+        }
+        Err(ReadError::TableIsMissing(_)) => false,
+        Err(_) => true,
+    };
+    any(tables.gsub().and_then(|t| t.script_list()))
+        || any(tables.gpos().and_then(|t| t.script_list()))
+        || tables.morx().is_ok()
+        || tables.mort().is_ok()
 }
 
 /// In [`ShapingFont`]'s ASCII glyphs, a character the font doesn't map.
@@ -55,6 +79,7 @@ impl ShapingFont {
                 .and_then(|c| charmap.map_unicode(c))
                 .map_or(NO_GLYPH, harfrust::GlyphId::to_u32)
         }));
+        let by_language = by_language(&instance);
         Some(ShapingFont {
             id,
             data,
@@ -65,6 +90,7 @@ impl ShapingFont {
             scale: 1.0,
             metrics,
             ascii,
+            by_language,
         })
     }
 
@@ -447,6 +473,15 @@ impl Shaper {
         }
     }
 
+    /// The language to shape in with `font`: `None` when that comes to the same, so that what's kept for it (plans,
+    /// measured pairs) isn't made again for each language a page has.
+    fn language_in(&self, font: &ShapingFont) -> Option<&harfrust::Language> {
+        // A language may name a script of the font's in its private part, too.
+        self.language
+            .as_ref()
+            .filter(|l| font.by_language || l.as_str().contains("-hbsc"))
+    }
+
     /// Shapes in `language` from here on.
     pub(crate) fn speak(&mut self, language: Option<&harfrust::Language>) {
         if self.language.as_ref() != language {
@@ -484,7 +519,8 @@ impl Shaper {
             self.ascii.clear();
             self.ascii_features.clone_from(&self.features);
         }
-        let kept = |k: &KeptAscii| k.font == font.id && k.language == self.language;
+        let language = self.language_in(font).cloned();
+        let kept = |k: &KeptAscii| k.font == font.id && k.language == language;
         if let Some(i) = self.ascii.iter().position(kept) {
             return i;
         }
@@ -493,11 +529,16 @@ impl Shaper {
             shared_ascii::publish(&k.origin, &self.ascii_features, k.language.as_ref(), &k.ascii);
         }
         let origin = AsciiOrigin::of(font);
-        let ascii = shared_ascii::take(&origin, &self.ascii_features, self.language.as_ref())
+        let ascii = shared_ascii::take(&origin, &self.ascii_features, language.as_ref())
+            // Only the pairs go by the language: the rest is as another one has it.
+            .or_else(|| {
+                let other = self.ascii.iter().find(|k| k.font == font.id)?;
+                Some(Box::new(other.ascii.unpaired()))
+            })
             .unwrap_or_else(|| Box::new(crate::ascii::Ascii::new(font, &self.features)));
         self.ascii.push(KeptAscii {
             font: font.id,
-            language: self.language.clone(),
+            language,
             ascii,
             origin,
         });
@@ -527,7 +568,7 @@ impl Shaper {
         buf.push(u32::from(pair[1]), 1);
         buf.set_direction(Direction::LeftToRight);
         buf.set_script(script);
-        buf.set_language(self.language.clone());
+        buf.set_language(self.language_in(font).cloned());
         buf.set_flags(BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT);
         buf.guess_segment_properties();
         let i = self.plan(font, &buf);
@@ -763,7 +804,7 @@ impl Shaper {
             Direction::LeftToRight
         });
         buf.set_script(script);
-        buf.set_language(self.language.clone());
+        buf.set_language(self.language_in(font).cloned());
         let mut flags = BufferFlags::empty();
         if a == context.start {
             flags |= BufferFlags::BEGINNING_OF_TEXT;
@@ -825,5 +866,71 @@ impl Shaper {
         }
         out.width = pen;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn font(id: u32, file: &str) -> ShapingFont {
+        let path = format!("{}/../../examples/web-demo/assets/{file}", env!("CARGO_MANIFEST_DIR"));
+        ShapingFont::new(id, Arc::new(std::fs::read(path).unwrap()), 0).unwrap()
+    }
+
+    /// Text in a language a font has nothing for comes out as with that language asked for, and what's kept to shape
+    /// it isn't made again for each.
+    #[test]
+    fn languages_a_font_has_nothing_for_shape_as_one() {
+        let languages = ["en", "tr", "mr", "ne", "ur", "ro-MD", "qaa", "en-x-hbscdev2"].map(harfrust::Language::new);
+        let fonts = [
+            ("InterVariable-Latin.ttf", false),
+            ("NotoSansArabic-Subset.ttf", false),
+            ("NotoSansDevanagari-Subset.ttf", true),
+        ];
+        for (file, by_language) in fonts {
+            let plain = font(1, file);
+            assert_eq!(plain.by_language, by_language, "{file}");
+            let mut asked = font(2, file);
+            asked.by_language = true;
+            let (mut a, mut b) = (Shaper::new(), Shaper::new());
+            for language in &languages {
+                a.language.clone_from(language);
+                b.language.clone_from(language);
+                for text in ["AVATAR To 12", "كتاب ۴۵۶", "क्ष श्री झ ल १२५", "fi\u{301}"]
+                {
+                    let shaped = a.shape_line(&plain, text).glyphs;
+                    assert_eq!(
+                        shaped,
+                        b.shape_line(&asked, text).glyphs,
+                        "{text:?}, {language:?}, {file}"
+                    );
+                }
+            }
+            let of = |s: &Shaper| (s.ascii.len(), s.plans.len());
+            if by_language {
+                assert_eq!(of(&a), of(&b));
+            } else {
+                assert_eq!(a.ascii.len(), 2, "all of them, and the one that names a script: {file}");
+                assert!(
+                    b.ascii.len() == languages.len() && a.plans.len() < b.plans.len(),
+                    "{file}"
+                );
+            }
+        }
+    }
+
+    /// Another language starts from what a font's analysis has for all of them, with no pairs measured.
+    #[test]
+    fn another_language_measures_its_own_pairs() {
+        let font = font(1, "NotoSansDevanagari-Subset.ttf");
+        let mut shaper = Shaper::new();
+        shaper.shape_line(&font, "AVATAR To");
+        shaper.language = harfrust::Language::new("mr");
+        let glyphs = shaper.shape_line(&font, "AVATAR To").glyphs;
+        assert_eq!(shaper.ascii.len(), 2);
+        let mut fresh = Shaper::new();
+        fresh.language = harfrust::Language::new("mr");
+        assert_eq!(glyphs, fresh.shape_line(&font, "AVATAR To").glyphs);
     }
 }
