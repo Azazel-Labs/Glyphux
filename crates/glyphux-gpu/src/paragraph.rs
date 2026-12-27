@@ -131,13 +131,24 @@ impl LineStrut {
     }
 }
 
-/// The spacing after glyph `i` of a piece's `glyphs`: `spacing` when it ends its cluster, else none.
-fn spacing_after(glyphs: &[ShapedGlyph], i: usize, spacing: f32) -> f32 {
-    if spacing != 0.0 && glyphs.get(i + 1).is_none_or(|n| n.cluster != glyphs[i].cluster) {
-        spacing
-    } else {
-        0.0
+/// The spacing after glyph `i` of a piece's `glyphs`, shaped from `text`: `spacing` when it ends its cluster, else
+/// none. A cluster of an invisible character alone has none either: letters are as far apart as without it.
+fn spacing_after(text: &str, glyphs: &[ShapedGlyph], i: usize, spacing: f32) -> f32 {
+    if spacing == 0.0 {
+        return 0.0;
     }
+    let g = &glyphs[i];
+    let ends = glyphs.get(i + 1).is_none_or(|n| n.cluster != g.cluster);
+    let hidden = || g.advance == 0.0 && text[g.cluster as usize..].starts_with(formats);
+    if ends && !hidden() { spacing } else { 0.0 }
+}
+
+/// Whether `c` is a character without width that only says how the text around it is set.
+fn formats(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+    )
 }
 
 /// The gaps (pixels) [`Span::edges`] puts left and right of `piece` (bytes in the text) of `span`: its start
@@ -549,7 +560,7 @@ fn simple_ascii(
     if !fits {
         return wrap_ascii(shaper, sc, input, &item, font, width, out);
     }
-    let pen = place(out, &sc.measured, &item, span, fonts.len(), 0.0, 0);
+    let pen = place(out, text, &sc.measured, &item, span, fonts.len(), 0.0, 0);
     let (above, height) = span_extents(font, span, style);
     // It fits, so spaces that hang only where they don't are in its width.
     let hang = if span.spaces == SpaceHandling::Hang {
@@ -779,7 +790,7 @@ fn wrap_ascii(
         let mut pen = 0.0f32;
         if line == (0..t.len()) {
             // On one line, it's shaped as it was measured.
-            pen = place(out, &sc.measured, item, span, fonts.len(), 0.0, 0);
+            pen = place(out, t, &sc.measured, item, span, fonts.len(), 0.0, 0);
         } else {
             shaper.script_runs_into(t, line.clone(), &mut sc.scripts);
             for (r, script) in sc.scripts.iter().cloned() {
@@ -792,7 +803,7 @@ fn wrap_ascii(
                 }
                 sc.glyphs.clear();
                 shaper.shape_piece(font, t, r, line.clone(), false, script, 0.0, &mut sc.glyphs);
-                pen = place(out, &sc.glyphs, item, span, fonts.len(), pen, 0);
+                pen = place(out, t, &sc.glyphs, item, span, fonts.len(), pen, 0);
             }
         }
         let hang = spaces.hanging_from(t, &sc.advance, line.clone(), pen, width, line.end == t.len());
@@ -950,7 +961,7 @@ fn layout_paragraph(
             shaper.shape_piece(font, t, piece, 0..t.len(), rtl, script, 0.0, &mut sc.measured);
             let piece = &sc.measured[first..];
             for (i, g) in piece.iter().enumerate() {
-                sc.advance[g.cluster as usize] += g.advance * size + spacing_after(piece, i, spacing);
+                sc.advance[g.cluster as usize] += g.advance * size + spacing_after(t, piece, i, spacing);
             }
             sc.segments.push((first..sc.measured.len(), bytes, k));
         }
@@ -1063,7 +1074,7 @@ fn layout_paragraph(
                     m = span_box(font, span, style);
                 }
                 let (glyphs, from) = (&sc.measured[glyphs], out.glyphs.len());
-                pen = place(out, glyphs, item, span, fonts.len(), pen, para.start) + after;
+                pen = place(out, t, glyphs, item, span, fonts.len(), pen, para.start) + after;
                 fit.text(
                     m,
                     span.vertical_align,
@@ -1108,7 +1119,7 @@ fn layout_paragraph(
                 for (r, script) in sc.scripts.iter().cloned() {
                     sc.glyphs.clear();
                     shaper.shape_piece(font, t, r, line.clone(), run_rtl, script, 0.0, &mut sc.glyphs);
-                    pen = place(out, &sc.glyphs, item, span, fonts.len(), pen, para.start);
+                    pen = place(out, t, &sc.glyphs, item, span, fonts.len(), pen, para.start);
                 }
                 pen += after;
                 fit.text(
@@ -1170,10 +1181,12 @@ fn room(bands: &[Band], top: f32, height: f32) -> [f32; 2] {
 /// Characters that end a line wherever they are (UAX #14 classes BK, CR, LF and NL).
 const MANDATORY: [char; 7] = ['\n', '\r', '\u{B}', '\u{C}', '\u{85}', '\u{2028}', '\u{2029}'];
 
-/// Appends a piece's shaped glyphs (em) to `out` at `pen` (pixels), in `item`'s span, with its letter spacing
+/// Appends the glyphs (em) of a piece of the paragraph `text` to `out` at `pen` (pixels), in `item`'s span, with its letter spacing
 /// after each cluster, and returns the pen after them.
+#[allow(clippy::too_many_arguments)]
 fn place(
     out: &mut Paragraphs,
+    text: &str,
     glyphs: &[ShapedGlyph],
     item: &Item,
     span: &Span,
@@ -1183,7 +1196,7 @@ fn place(
 ) -> f32 {
     let (mut advance, mut spaced) = (0.0, 0.0);
     for (i, g) in glyphs.iter().enumerate() {
-        let spacing = spacing_after(glyphs, i, span.letter_spacing);
+        let spacing = spacing_after(text, glyphs, i, span.letter_spacing);
         out.glyphs.push(LaidGlyph {
             fonts: span.fonts.min(font_lists - 1),
             font: item.font,
@@ -1599,6 +1612,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Characters without width take no letter spacing: the letters around them are as far apart as without them.
+    #[test]
+    fn letter_spacing_ignores_invisible_characters() {
+        let latin = font(0, "InterVariable-Latin.ttf");
+        let list: &[&ShapingFont] = &[&latin];
+        let mut shaper = Shaper::new();
+        let mut width = |text: &str| {
+            let spans = [Span {
+                range: 0..text.len(),
+                fonts: 0,
+                size: 16.0,
+                style: 0,
+                letter_spacing: 3.0,
+                inline_box: None,
+                vertical_align: VerticalAlign::default(),
+                edges: [0.0; 2],
+                spaces: SpaceHandling::Hang,
+                nowrap: false,
+                breaking: LineBreaking::default(),
+                line_height: None,
+                line_box: None,
+            }];
+            let style = ParagraphStyle::default();
+            layout(&mut shaper, text, &spans, &[list], &style, ShapingFont::has_glyph).lines[0].width
+        };
+        let plain = width("no");
+        for hidden in ["\u{200c}", "\u{200b}", "\u{ad}", "\u{2060}\u{200e}"] {
+            assert_eq!(width(&format!("n{hidden}o")), plain, "{hidden:?}");
+        }
+        assert!(width("n o") > plain + 3.0);
     }
 
     /// The shortcuts (glyphs reused from measuring, no bidi analysis for left-to-right text)
