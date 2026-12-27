@@ -6,6 +6,7 @@ use crate::shape::Shape;
 
 mod gpos;
 mod kerning;
+mod parts;
 
 /// The font parser, for what this module doesn't wrap (names, tables…) through
 /// [`Font::face`]. Its types are part of this crate's API: a new major version of
@@ -154,14 +155,17 @@ impl<'a> Font<'a> {
         self.face.glyph_hor_advance(ttf_parser::GlyphId(id)).unwrap_or(0) as f64 * self.scale
     }
 
-    /// Loads a glyph by index. Glyphs without an outline (e.g. space) yield an empty shape.
+    /// Loads a glyph by index. Glyphs without an outline (e.g. space) yield an empty shape, and so do those made of
+    /// other glyphs with more points together than a font can say its glyphs have (65,535).
     pub fn glyph_by_index(&self, id: u16) -> Result<Glyph, FontError> {
         if id >= self.face.number_of_glyphs() {
             return Err(FontError::MissingGlyph);
         }
         let gid = ttf_parser::GlyphId(id);
         let mut b = Builder::new(self.scale);
-        self.face.outline_glyph(gid, &mut b);
+        if !parts::too_many(&self.face, id) {
+            self.face.outline_glyph(gid, &mut b);
+        }
         let advance = self.face.glyph_hor_advance(gid).unwrap_or(0) as f64 * self.scale;
         Ok(Glyph {
             shape: b.into_shape(),
