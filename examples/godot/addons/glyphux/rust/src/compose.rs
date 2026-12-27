@@ -314,6 +314,7 @@ pub fn rich_content(
             fonts: set,
             size: a.size.unwrap_or(size).max(0.01),
             style: (out.styles.len() - 1) as u32,
+            language: None,
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),

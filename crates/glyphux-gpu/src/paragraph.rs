@@ -8,8 +8,8 @@
 //! * Lines break where Unicode 18's UAX #14 lets them ([`Span::breaking`] has CSS's variations) where they would grow
 //!   past the width; a word wider than the line breaks between its clusters. Trailing spaces
 //!   hang past the line's end by default; [`Span::spaces`] can preserve their width and add breaks between them.
-//! * Each line is shaped again on its own (shaping never joins across a break) and put in
-//!   visual order (bidi rules L1 and L2), then aligned. A paragraph that stays on one line
+//! * Each line is shaped again on its own (ligatures never span a break, but the letters of a word broken inside
+//!   keep the shapes they join with) and put in visual order (bidi rules L1 and L2), then aligned. A paragraph that stays on one line
 //!   keeps the glyphs it was measured with, and text without right-to-left characters skips
 //!   the bidi algorithm, whose result it knows.
 //!
@@ -75,7 +75,11 @@ pub struct Span {
     pub size: f32,
     /// Carried to the span's glyphs: the caller's style (colors, effects, links...).
     pub style: u32,
-    /// Pixels added after each cluster (CSS `letter-spacing`), in its glyphs' advance; may be negative.
+    /// Its language, for the shapes a font has for it (Urdu's digits, Marathi's letters), e.g.
+    /// `harfrust::Language::new("ur")`: `None` for the shaper's ([`Shaper::language`]).
+    pub language: Option<harfrust::Language>,
+    /// Pixels added after each cluster (CSS `letter-spacing`), in its glyphs' advance; may be negative. The
+    /// letters of scripts that join, such as Arabic, stay joined: they take none.
     pub letter_spacing: f32,
     /// A box in place of the span's text, which isn't shaped: usually one U+FFFC (object replacement character),
     /// which lines break before and after. It's laid out as one glyph, [`INLINE_BOX`].
@@ -133,6 +137,7 @@ impl LineStrut {
 
 /// The spacing after glyph `i` of a piece's `glyphs`, shaped from `text`: `spacing` when it ends its cluster, else
 /// none. A cluster of an invisible character alone has none either: letters are as far apart as without it.
+/// Nor has a letter of a script that joins, which spacing would break off from the next.
 fn spacing_after(text: &str, glyphs: &[ShapedGlyph], i: usize, spacing: f32) -> f32 {
     if spacing == 0.0 {
         return 0.0;
@@ -140,7 +145,26 @@ fn spacing_after(text: &str, glyphs: &[ShapedGlyph], i: usize, spacing: f32) -> 
     let g = &glyphs[i];
     let ends = glyphs.get(i + 1).is_none_or(|n| n.cluster != g.cluster);
     let hidden = || g.advance == 0.0 && text[g.cluster as usize..].starts_with(formats);
-    if ends && !hidden() { spacing } else { 0.0 }
+    if ends && !hidden() && !text[g.cluster as usize..].starts_with(joined) {
+        spacing
+    } else {
+        0.0
+    }
+}
+
+/// Whether `c` is a letter of a script whose letters join, CSS Text's cursive scripts among them: Arabic, Syriac,
+/// N'Ko, Mandaic, Mongolian, Phags-pa, Manichaean, Psalter Pahlavi, Hanifi Rohingya, Sogdian, Old Uyghur, Chorasmian
+/// and Adlam.
+fn joined(c: char) -> bool {
+    c >= '\u{600}'
+        && matches!(
+            c,
+            '\u{600}'..='\u{77f}' | '\u{7c0}'..='\u{7ff}' | '\u{840}'..='\u{8ff}' | '\u{1800}'..='\u{18af}'
+                | '\u{a840}'..='\u{a877}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
+                | '\u{10ac0}'..='\u{10aff}' | '\u{10b80}'..='\u{10baf}' | '\u{10d00}'..='\u{10d3f}'
+                | '\u{10ec0}'..='\u{10eff}' | '\u{10f30}'..='\u{10fdf}' | '\u{1e900}'..='\u{1e95f}'
+        )
+        && c.is_alphabetic()
 }
 
 /// Whether `c` is a character without width that only says how the text around it is set.
@@ -467,16 +491,29 @@ fn lay_out(
         return;
     }
     let mut scratch = std::mem::take(&mut shaper.paragraph);
+    // Each span is shaped in its own language, or the shaper's.
+    let language = shaper.language.clone();
+    shaper.speak(input.spans[0].language.as_ref().or(language.as_ref()));
     let top = simple_ascii(shaper, &mut scratch, input, &mut can_draw, out).unwrap_or_else(|| {
         let mut top = 0.0f32;
         let mut start = 0;
         for para in text.split('\n') {
             let range = start..start + para.len();
             start = range.end + 1;
-            top = layout_paragraph(shaper, &mut scratch, input, range, &mut can_draw, top, out);
+            top = layout_paragraph(
+                shaper,
+                &mut scratch,
+                input,
+                range,
+                &mut can_draw,
+                language.as_ref(),
+                top,
+                out,
+            );
         }
         top
     });
+    shaper.speak(language.as_ref());
     shaper.paragraph = scratch;
     out.height = top;
     let widest = out.lines.iter().map(|l| l.width).fold(0.0, f32::max);
@@ -833,12 +870,42 @@ fn span_at(spans: &[Span], i: usize) -> usize {
     spans.iter().position(|s| s.range.contains(&i)).unwrap_or(0)
 }
 
+/// The bytes of the paragraph `para` around `piece` that its letters may join: up to the nearest inline edges
+/// ([`Span::edges`]), as CSS has letters join across an inline element's ends unless something is between them. That
+/// lines break doesn't matter: a word broken inside keeps the shapes it has whole.
+fn joinable(spans: &[Span], para: &Range<usize>, piece: &Range<usize>) -> Range<usize> {
+    let mut around = 0..para.end - para.start;
+    let mut edge = |at: usize| {
+        if at < para.start || at > para.end {
+            return;
+        }
+        let at = at - para.start;
+        if at <= piece.start {
+            around.start = around.start.max(at);
+        }
+        if at >= piece.end {
+            around.end = around.end.min(at);
+        }
+    };
+    for s in spans {
+        if s.edges[0] != 0.0 {
+            edge(s.range.start);
+        }
+        if s.edges[1] != 0.0 {
+            edge(s.range.end);
+        }
+    }
+    around
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layout_paragraph(
     shaper: &mut Shaper,
     sc: &mut Scratch,
     input: &Input<'_>,
     para: Range<usize>,
     can_draw: &mut impl FnMut(&ShapingFont, char) -> bool,
+    language: Option<&harfrust::Language>,
     mut top: f32,
     out: &mut Paragraphs,
 ) -> f32 {
@@ -928,6 +995,7 @@ fn layout_paragraph(
     };
     let bpara = bidi.as_ref().map(|b| b.paragraphs[0].clone());
     let rtl = bpara.as_ref().is_some_and(|p| p.level.is_rtl());
+    let edged = spans.iter().any(|s| s.edges != [0.0; 2]);
     let level_rtl = |i: usize| bidi.as_ref().is_some_and(|b| b.levels[i].is_rtl());
     // Advance (pixels) per byte offset, measured on the whole paragraph shaped item by item.
     sc.advance.clear();
@@ -953,12 +1021,18 @@ fn layout_paragraph(
         sc.advance[last] += end;
         let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
         let (size, spacing) = (span.size, span.letter_spacing);
+        shaper.speak(span.language.as_ref().or(language));
         shaper.script_runs_into(t, local, &mut sc.scripts);
         for (piece, script) in sc.scripts.iter().cloned() {
             let first = sc.measured.len();
             let rtl = level_rtl(piece.start);
             let bytes = para.start + piece.start..para.start + piece.end;
-            shaper.shape_piece(font, t, piece, 0..t.len(), rtl, script, 0.0, &mut sc.measured);
+            let around = if edged {
+                joinable(spans, &para, &piece)
+            } else {
+                0..t.len()
+            };
+            shaper.shape_piece(font, t, piece, around, rtl, script, 0.0, &mut sc.measured);
             let piece = &sc.measured[first..];
             for (i, g) in piece.iter().enumerate() {
                 sc.advance[g.cluster as usize] += g.advance * size + spacing_after(t, piece, i, spacing);
@@ -1112,13 +1186,15 @@ fn layout_paragraph(
                 let font = fonts[span.fonts.min(fonts.len() - 1)][item.font];
                 let m = span_box(font, span, style);
                 let from = out.glyphs.len();
+                shaper.speak(span.language.as_ref().or(language));
                 shaper.script_runs_into(t, piece, &mut sc.scripts);
                 if run_rtl {
                     sc.scripts.reverse();
                 }
                 for (r, script) in sc.scripts.iter().cloned() {
                     sc.glyphs.clear();
-                    shaper.shape_piece(font, t, r, line.clone(), run_rtl, script, 0.0, &mut sc.glyphs);
+                    let around = if edged { joinable(spans, &para, &r) } else { 0..t.len() };
+                    shaper.shape_piece(font, t, r, around, run_rtl, script, 0.0, &mut sc.glyphs);
                     pen = place(out, t, &sc.glyphs, item, span, fonts.len(), pen, para.start);
                 }
                 pen += after;
@@ -1320,6 +1396,7 @@ mod tests {
             fonts: 0,
             size: 13.0,
             style: 0,
+            language: None,
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),
@@ -1372,6 +1449,7 @@ mod tests {
                     fonts: 0,
                     size,
                     style: 3,
+                    language: None,
                     letter_spacing,
                     inline_box: None,
                     vertical_align: VerticalAlign::default(),
@@ -1501,6 +1579,7 @@ mod tests {
                 fonts: 0,
                 size: 15.0,
                 style: 0,
+                language: None,
                 letter_spacing,
                 inline_box: None,
                 vertical_align: VerticalAlign::default(),
@@ -1567,6 +1646,7 @@ mod tests {
                     fonts: 0,
                     size: 16.0,
                     style: 0,
+                    language: None,
                     letter_spacing,
                     inline_box: None,
                     vertical_align: VerticalAlign::default(),
@@ -1626,6 +1706,7 @@ mod tests {
                 fonts: 0,
                 size: 16.0,
                 style: 0,
+                language: None,
                 letter_spacing: 3.0,
                 inline_box: None,
                 vertical_align: VerticalAlign::default(),
@@ -1716,6 +1797,7 @@ mod tests {
                 fonts,
                 size,
                 style,
+                language: None,
                 letter_spacing,
                 inline_box: None,
                 vertical_align: VerticalAlign::default(),
@@ -1788,6 +1870,7 @@ mod tests {
             fonts: 0,
             size: 16.0,
             style: 0,
+            language: None,
             letter_spacing: 0.0,
             inline_box: None,
             vertical_align: VerticalAlign::default(),

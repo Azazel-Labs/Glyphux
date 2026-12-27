@@ -231,7 +231,8 @@ const PLAN_CACHE: usize = 32;
 /// font in `fonts` (tried in order; the first is the primary): letters and digits go to the
 /// first font that has them, and whitespace to the primary if it does; anything else stays in
 /// the current run's font if that has it, else goes to the first font that has it (the primary
-/// if none does). Shape each run in its font ([`Shaper::shape_line`]) and place them one after another.
+/// if none does). What only says how its neighbors join stays with them, whichever fonts have
+/// it: a font need not. Shape each run in its font ([`Shaper::shape_line`]) and place them one after another.
 pub fn split_runs(fonts: &[&ShapingFont], text: &str) -> Vec<(usize, std::ops::Range<usize>)> {
     split_runs_with(fonts.len(), text, |f, c| fonts[f].has_glyph(c))
 }
@@ -248,6 +249,12 @@ pub fn split_runs_with(
     runs
 }
 
+/// Whether `c` only says how the letters around it join: the joiner, the non-joiner and the
+/// grapheme joiner. A run ending there would lose what they ask for, such as Hindi's half letters.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{34f}' | '\u{200c}' | '\u{200d}')
+}
+
 /// [`split_runs_with`] into `runs`, replacing what it held.
 pub(crate) fn split_runs_into(
     count: usize,
@@ -261,7 +268,9 @@ pub(crate) fn split_runs_into(
     }
     for (i, c) in text.char_indices() {
         let current = runs.last().map(|r| r.0);
-        let f = if (c.is_alphanumeric() || c.is_whitespace()) && has(0, c) {
+        let f = if let Some(f) = current.filter(|_| joins(c)) {
+            f
+        } else if (c.is_alphanumeric() || c.is_whitespace()) && has(0, c) {
             0
         } else if c.is_alphanumeric() {
             (1..count).find(|&f| has(f, c)).unwrap_or(0)
@@ -285,19 +294,18 @@ pub struct Shaper {
     /// compiling the font's lookups for a script, direction and feature set) costs far more
     /// than shaping a short line with it.
     plans: Vec<(u32, ShapePlan)>,
-    /// How printable ASCII shapes in each font with no shaping ([`crate::ascii`]), by font id,
-    /// most recently added last, for the features in `ascii_features`.
-    ascii: Vec<(u32, Box<crate::ascii::Ascii>, AsciiOrigin)>,
+    /// How printable ASCII shapes in each font with no shaping ([`crate::ascii`]), by font id and
+    /// language, most recently added last, for the features in `ascii_features`.
+    ascii: Vec<KeptAscii>,
     ascii_features: Vec<Feature>,
-    /// The language the analyses in `ascii` measured pairs in.
-    ascii_language: Option<harfrust::Language>,
     /// OpenType features for every run, e.g. `"smcp".parse()`, `"-liga".parse()`,
     /// `"ss01=1".parse()`. Defaults (kerning, ligatures, marks, contextual forms…) apply
     /// without listing them. Ranges use UTF-8 byte offsets in the original line,
     /// including when it is split into script or bidi runs.
     pub features: Vec<Feature>,
     /// Language for language-specific substitutions and positioning, e.g. `"tr".parse()`.
-    /// `None` uses the font's default language system.
+    /// `None` uses the font's default language system. [`crate::paragraph::Span::language`] says
+    /// it for a part of a text.
     pub language: Option<harfrust::Language>,
     /// Paragraph direction: `None` detects it from the first strong character.
     pub base_rtl: Option<bool>,
@@ -309,6 +317,14 @@ impl Drop for Shaper {
     fn drop(&mut self) {
         self.publish_ascii();
     }
+}
+
+/// How printable ASCII shapes in a font, with the language it was measured in.
+struct KeptAscii {
+    font: u32,
+    language: Option<harfrust::Language>,
+    ascii: Box<crate::ascii::Ascii>,
+    origin: AsciiOrigin,
 }
 
 /// Which font file, face and design-space point an ASCII analysis is of, whatever id a
@@ -424,11 +440,17 @@ impl Shaper {
             plans: Vec::new(),
             ascii: Vec::new(),
             ascii_features: Vec::new(),
-            ascii_language: None,
             features: Vec::new(),
             language: None,
             base_rtl: None,
             paragraph: crate::paragraph::Scratch::default(),
+        }
+    }
+
+    /// Shapes in `language` from here on.
+    pub(crate) fn speak(&mut self, language: Option<&harfrust::Language>) {
+        if self.language.as_ref() != language {
+            self.language = language.cloned();
         }
     }
 
@@ -451,37 +473,42 @@ impl Shaper {
     #[cfg(test)]
     pub(crate) fn ascii(&mut self, font: &ShapingFont) -> &crate::ascii::Ascii {
         let i = self.ascii_index(font);
-        &self.ascii[i].1
+        &self.ascii[i].ascii
     }
 
     /// Index in `self.ascii` of how printable ASCII shapes in `font` with the current
-    /// features, analyzed on first use.
+    /// features and language, analyzed on first use.
     fn ascii_index(&mut self, font: &ShapingFont) -> usize {
-        if self.ascii_features != self.features || self.ascii_language != self.language {
+        if self.ascii_features != self.features {
             self.publish_ascii();
             self.ascii.clear();
             self.ascii_features.clone_from(&self.features);
-            self.ascii_language.clone_from(&self.language);
         }
-        if let Some(i) = self.ascii.iter().position(|(id, ..)| *id == font.id) {
+        let kept = |k: &KeptAscii| k.font == font.id && k.language == self.language;
+        if let Some(i) = self.ascii.iter().position(kept) {
             return i;
         }
         if self.ascii.len() >= PLAN_CACHE {
-            let (_, ascii, origin) = self.ascii.remove(0);
-            shared_ascii::publish(&origin, &self.ascii_features, self.ascii_language.as_ref(), &ascii);
+            let k = self.ascii.remove(0);
+            shared_ascii::publish(&k.origin, &self.ascii_features, k.language.as_ref(), &k.ascii);
         }
         let origin = AsciiOrigin::of(font);
-        let ascii = shared_ascii::take(&origin, &self.ascii_features, self.ascii_language.as_ref())
+        let ascii = shared_ascii::take(&origin, &self.ascii_features, self.language.as_ref())
             .unwrap_or_else(|| Box::new(crate::ascii::Ascii::new(font, &self.features)));
-        self.ascii.push((font.id, ascii, origin));
+        self.ascii.push(KeptAscii {
+            font: font.id,
+            language: self.language.clone(),
+            ascii,
+            origin,
+        });
         self.ascii.len() - 1
     }
 
     /// Hands what this shaper learned of how ASCII shapes in each font to the shapers made
     /// after it.
     fn publish_ascii(&self) {
-        for (_, ascii, origin) in &self.ascii {
-            shared_ascii::publish(origin, &self.ascii_features, self.ascii_language.as_ref(), ascii);
+        for k in &self.ascii {
+            shared_ascii::publish(&k.origin, &self.ascii_features, k.language.as_ref(), &k.ascii);
         }
     }
 
@@ -613,9 +640,9 @@ impl Shaper {
             let i = self.ascii_index(font);
             let mut whole = true;
             loop {
-                match self.ascii[i].1.unmeasured(bytes, s) {
+                match self.ascii[i].ascii.unmeasured(bytes, s) {
                     Err(()) => break,
-                    Ok(None) => return self.ascii[i].1.shape(text, range, s, scale, pen, out),
+                    Ok(None) => return self.ascii[i].ascii.shape(text, range, s, scale, pen, out),
                     // Shaped whole, a text that shapes as pairs tells them all at once.
                     Ok(Some(_)) if whole => {
                         whole = false;
@@ -623,7 +650,7 @@ impl Shaper {
                         let end =
                             self.shape_harfrust(font, text, range.clone(), context.clone(), rtl, script, pen, out);
                         if self.ascii[i]
-                            .1
+                            .ascii
                             .learned(text, range.clone(), s, &out[first..], scale, pen)
                         {
                             return end;
@@ -632,7 +659,7 @@ impl Shaper {
                     }
                     Ok(Some(pair)) => {
                         let glyphs = self.shape_pair(font, pair, s.script());
-                        self.ascii[i].1.measured(pair, s, &glyphs);
+                        self.ascii[i].ascii.measured(pair, s, &glyphs);
                     }
                 }
             }
@@ -669,7 +696,7 @@ impl Shaper {
         }
         let i = self.ascii_index(font);
         self.ascii[i]
-            .1
+            .ascii
             .shape_measured(text, script, 1.0 / font.units_per_em, out)
     }
 
@@ -688,7 +715,9 @@ impl Shaper {
             return None;
         }
         let i = self.ascii_index(font);
-        self.ascii[i].1.shape_each(text, script, 1.0 / font.units_per_em, each)
+        self.ascii[i]
+            .ascii
+            .shape_each(text, script, 1.0 / font.units_per_em, each)
     }
 
     /// Whether [`Shaper::shape_piece`] shapes `text`, printable ASCII, left to right in `script` through the
@@ -702,7 +731,7 @@ impl Shaper {
             return false;
         };
         let i = self.ascii_index(font);
-        matches!(self.ascii[i].1.unmeasured(text, s), Ok(None))
+        matches!(self.ascii[i].ascii.unmeasured(text, s), Ok(None))
     }
 
     /// [`Shaper::shape_piece`] through HarfRust, always.

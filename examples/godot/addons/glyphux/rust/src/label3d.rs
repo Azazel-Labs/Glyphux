@@ -360,6 +360,7 @@ impl GlyphuxLabel3D {
                         fonts: 0,
                         size,
                         style: 0,
+                        language: None,
                         letter_spacing: 0.0,
                         inline_box: None,
                         vertical_align: glyphux_wgpu::glyphux_gpu::paragraph::VerticalAlign::default(),
