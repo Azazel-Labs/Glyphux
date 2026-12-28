@@ -18,6 +18,7 @@ use read_fonts::tables::layout::{ScriptList, ScriptRecord};
 use read_fonts::{ReadError, TableProvider};
 
 use crate::ascii::AsciiScript;
+use crate::features::{Ranged, global};
 
 pub use harfrust;
 
@@ -326,9 +327,15 @@ pub struct Shaper {
     ascii_features: Vec<Feature>,
     /// OpenType features for every run, e.g. `"smcp".parse()`, `"-liga".parse()`,
     /// `"ss01=1".parse()`. Defaults (kerning, ligatures, marks, contextual forms…) apply
-    /// without listing them. Ranges use UTF-8 byte offsets in the original line,
-    /// including when it is split into script or bidi runs.
+    /// without listing them. Ranges use UTF-8 byte offsets in the text that is laid
+    /// out, including when it is split into lines, script or bidi runs.
     pub features: Vec<Feature>,
+    /// Where the features are in the text being laid out in paragraphs, when some are over parts of it.
+    pub(crate) ranged: Option<Ranged>,
+    /// Where the paragraph being laid out starts in that text.
+    pub(crate) origin: usize,
+    /// The features of the piece being shaped, or while it is, all of them.
+    touching: Vec<Feature>,
     /// Language for language-specific substitutions and positioning, e.g. `"tr".parse()`.
     /// `None` uses the font's default language system. [`crate::paragraph::Span::language`] says
     /// it for a part of a text.
@@ -467,6 +474,9 @@ impl Shaper {
             ascii: Vec::new(),
             ascii_features: Vec::new(),
             features: Vec::new(),
+            ranged: None,
+            origin: 0,
+            touching: Vec::new(),
             language: None,
             base_rtl: None,
             paragraph: crate::paragraph::Scratch::default(),
@@ -668,12 +678,36 @@ impl Shaper {
         pen: f32,
         out: &mut Vec<ShapedGlyph>,
     ) -> f32 {
+        let Some(ranged) = &mut self.ranged else {
+            return self.shape_with_features(font, text, range, context, rtl, script, pen, out);
+        };
+        // With the features over it alone: a text may have a great many.
+        let piece = self.origin + range.start..self.origin + range.end;
+        ranged.touching(&self.features, piece, self.origin, &mut self.touching);
+        std::mem::swap(&mut self.features, &mut self.touching);
+        let end = self.shape_with_features(font, text, range, context, rtl, script, pen, out);
+        std::mem::swap(&mut self.features, &mut self.touching);
+        end
+    }
+
+    /// [`Shaper::shape_piece`] with all of `features`, which start where `text` does.
+    #[allow(clippy::too_many_arguments)]
+    fn shape_with_features(
+        &mut self,
+        font: &ShapingFont,
+        text: &str,
+        range: std::ops::Range<usize>,
+        context: std::ops::Range<usize>,
+        rtl: bool,
+        script: Option<harfrust::Script>,
+        pen: f32,
+        out: &mut Vec<ShapedGlyph>,
+    ) -> f32 {
         let scale = 1.0 / font.units_per_em;
         // Printable ASCII the font only kerns comes out of the shaper as the character map,
         // advances and kerning pairs make it ([`crate::ascii`]). Right to left, characters
         // mirror; with features over part of the text, a pair shapes differently where it is.
         let bytes = &text.as_bytes()[range.clone()];
-        let global = |f: &Feature| f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END;
         if !rtl
             && self.features.iter().all(global)
             && let Some(s) = AsciiScript::of(script, bytes)
@@ -731,7 +765,6 @@ impl Shaper {
         script: AsciiScript,
         out: &mut Vec<ShapedGlyph>,
     ) -> Option<f32> {
-        let global = |f: &Feature| f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END;
         if !self.features.iter().all(global) {
             return None;
         }
@@ -751,7 +784,6 @@ impl Shaper {
         script: AsciiScript,
         each: impl FnMut(u32, u32, f32, f32),
     ) -> Option<f32> {
-        let global = |f: &Feature| f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END;
         if !self.features.iter().all(global) {
             return None;
         }
@@ -764,7 +796,6 @@ impl Shaper {
     /// Whether [`Shaper::shape_piece`] shapes `text`, printable ASCII, left to right in `script` through the
     /// [`crate::ascii`] shortcut with every pair it needs already measured.
     pub(crate) fn ascii_measured(&mut self, font: &ShapingFont, script: Option<harfrust::Script>, text: &[u8]) -> bool {
-        let global = |f: &Feature| f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END;
         if !self.features.iter().all(global) {
             return false;
         }
@@ -837,6 +868,7 @@ impl Shaper {
     pub fn shape_line(&mut self, font: &ShapingFont, text: &str) -> ShapedLine {
         let text = text.split('\n').next().unwrap_or("");
         let mut out = ShapedLine::default();
+        self.ranged = None;
         if text.is_empty() {
             return out;
         }

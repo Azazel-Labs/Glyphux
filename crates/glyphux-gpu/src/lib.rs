@@ -21,6 +21,8 @@ mod ascii;
 pub mod atlas;
 pub mod color_atlas;
 mod cpu;
+#[cfg(feature = "shaping")]
+mod features;
 pub mod field;
 #[cfg(feature = "glsl")]
 pub mod glsl;

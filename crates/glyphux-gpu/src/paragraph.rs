@@ -28,6 +28,7 @@ pub use breaking::SpaceHandling;
 use breaking::{SpacePolicy, break_lines, first_word};
 pub use linebreak::{LineBreaking, Strictness, WordBreaking, line_breaks};
 
+use crate::features::Ranged;
 use crate::shaping::{ShapedGlyph, Shaper, ShapingFont};
 use crate::text::Align;
 
@@ -502,11 +503,13 @@ fn lay_out(
     shaper.speak(input.spans[0].language.as_ref().or(language.as_ref()));
     let top = simple_ascii(shaper, &mut scratch, input, &mut can_draw, out).unwrap_or_else(|| {
         edges_into(input.spans, &mut scratch.edges);
+        shaper.ranged = Ranged::new(&shaper.features, text.len());
         let mut top = 0.0f32;
         let mut start = 0;
         for para in text.split('\n') {
             let range = start..start + para.len();
             start = range.end + 1;
+            shaper.origin = range.start;
             top = layout_paragraph(
                 shaper,
                 &mut scratch,
@@ -518,6 +521,7 @@ fn lay_out(
                 out,
             );
         }
+        shaper.ranged = None;
         top
     });
     shaper.speak(language.as_ref());

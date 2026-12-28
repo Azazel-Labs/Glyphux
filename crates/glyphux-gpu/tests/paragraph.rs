@@ -701,3 +701,53 @@ fn preserved_spaces_rebreak_at_the_room_beside_bands() {
             .all(|l| l.width + l.inset[0] <= style.width.unwrap() + 0.001)
     );
 }
+
+/// How wide each of `text`'s glyphs is with `ranges` in tabular figures.
+fn tabular(text: &str, ranges: &[std::ops::Range<usize>]) -> Vec<(usize, f32)> {
+    let inter = font(0, "InterVariable-Latin.ttf");
+    let mut shaper = Shaper::new();
+    shaper.features = ranges
+        .iter()
+        .map(|r| format!("tnum[{}:{}]=1", r.start, r.end).parse().unwrap())
+        .collect();
+    let p = layout(
+        &mut shaper,
+        text,
+        &one(text, 20.0),
+        &[&[&inter]],
+        &ParagraphStyle::default(),
+        |_, _| true,
+    );
+    let mut widths: Vec<_> = p.glyphs.iter().map(|g| (g.cluster, g.advance)).collect();
+    widths.sort_by_key(|w| w.0);
+    widths
+}
+
+/// A feature's range is of the whole text, whichever line of it that's on.
+#[test]
+fn features_after_a_line_break_are_where_they_say() {
+    let text = "11 of 11\nand 11 of 11";
+    let whole = 0..text.len();
+    let (plain, all) = (tabular(text, &[]), tabular(text, std::slice::from_ref(&whole)));
+    let last = text.len() - 2..text.len();
+    let some = tabular(text, std::slice::from_ref(&last));
+    assert_eq!(some.len(), all.len());
+    for (i, w) in some.iter().enumerate() {
+        let want = if last.contains(&w.0) { all[i] } else { plain[i] };
+        assert_eq!(*w, want, "{:?}", &text[w.0..]);
+    }
+    assert_ne!(plain.last(), all.last());
+}
+
+/// Many features, each over a few letters, come out as each does alone.
+#[test]
+fn many_features_each_over_a_part() {
+    let text = "11 on 1, 21 ".repeat(40);
+    let whole = 0..text.len();
+    let (plain, all) = (tabular(&text, &[]), tabular(&text, std::slice::from_ref(&whole)));
+    let ranges: Vec<_> = (0..40).map(|i| i * 12..i * 12 + 2).collect();
+    for (i, w) in tabular(&text, &ranges).iter().enumerate() {
+        let on = w.0 % 12 < 2;
+        assert_eq!(*w, if on { all[i] } else { plain[i] }, "{i}");
+    }
+}
