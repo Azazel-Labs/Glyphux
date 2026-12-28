@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "bytemuck",
  "image",
@@ -304,14 +304,14 @@ dependencies = [
 
 [[package]]
 name = "glyphux-atlas"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "glyphux",
 ]
 
 [[package]]
 name = "glyphux-cli"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "clap",
  "glyphux",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-examples"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "glyphux",
  "glyphux-wgpu",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-godot"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "glyphux-gpu",
  "glyphux-wgpu",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "bytemuck",
  "glyphux",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-wgpu"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "bytemuck",
  "glyphux",
