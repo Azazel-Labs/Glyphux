@@ -1102,7 +1102,7 @@ fn layout_paragraph(
                         space,
                         style.break_words,
                         false,
-                        spaces.shifted(start),
+                        spaces.after(&t[..start]),
                         &mut sc.rest,
                     );
                     sc.lines.truncate(next);

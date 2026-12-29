@@ -27,6 +27,8 @@ pub(super) struct SpacePolicy<'a> {
     offset: usize,
     /// Whether the spans are [`ordered`].
     ordered: bool,
+    /// What's before the text in its paragraph.
+    before: &'a str,
 }
 
 impl<'a> SpacePolicy<'a> {
@@ -35,11 +37,14 @@ impl<'a> SpacePolicy<'a> {
             spans,
             offset,
             ordered: ordered(spans),
+            before: "",
         }
     }
-    pub(super) fn shifted(self, by: usize) -> Self {
+    /// For the text after `before`.
+    pub(super) fn after(self, before: &'a str) -> Self {
         Self {
-            offset: self.offset + by,
+            offset: self.offset + before.len(),
+            before,
             ..self
         }
     }
@@ -101,7 +106,7 @@ impl<'a> SpacePolicy<'a> {
         let ruled = self.spans.iter().any(|s| s.breaking != LineBreaking::default());
         let rules = ruled
             .then_some(move |byte: usize| self.spans[span_at(self.spans, self.ordered, self.offset + byte)].breaking);
-        let mut unicode = Breaks::new(text, rules).peekable();
+        let mut unicode = Breaks::new(text, rules).after(self.before).peekable();
         let extra = self.spans.iter().any(|s| s.spaces == SpaceHandling::BreakSpaces);
         let mut spaces = extra
             .then(|| text.char_indices())
@@ -250,14 +255,20 @@ pub(super) fn break_lines(
 }
 
 /// Width up to the first allowed break, used to find room beside exclusion bands.
-pub(super) fn first_word(t: &str, advance: &[f32], start: usize, words: BreakWords, spaces: SpacePolicy<'_>) -> f32 {
+pub(super) fn first_word<'a>(
+    t: &'a str,
+    advance: &[f32],
+    start: usize,
+    words: BreakWords,
+    spaces: SpacePolicy<'a>,
+) -> f32 {
     let rest = &t[start..];
     let nowrap = spaces.spans.iter().any(|s| s.nowrap);
     let end = if words.anywhere() && !nowrap {
         rest.char_indices().nth(1).map_or(rest.len(), |(i, _)| i)
     } else {
         spaces
-            .shifted(start)
+            .after(&t[..start])
             .breaks(rest)
             .find(|&(bo, kind)| kind != Break::Letters || advance[start + bo] > 0.0)
             .map_or(rest.len(), |(bo, _)| bo)
@@ -356,7 +367,12 @@ mod tests {
         ];
         let policy = SpacePolicy::new(&spans, 0);
         assert_eq!(policy.hanging(text, &advances(text), 0..text.len()), 2.0);
-        assert_eq!(policy.shifted(2).hanging(&text[2..], &advances(&text[2..]), 0..4), 2.0);
+        assert_eq!(
+            policy
+                .after(&text[..2])
+                .hanging(&text[2..], &advances(&text[2..]), 0..4),
+            2.0
+        );
         assert_eq!(first_word(text, &advances(text), 2, BreakWords::Never, policy), 1.0);
         let mut ranges = Vec::new();
         break_lines(
@@ -365,7 +381,7 @@ mod tests {
             1.0,
             BreakWords::Never,
             false,
-            policy.shifted(2),
+            policy.after(&text[..2]),
             &mut ranges,
         );
         assert_eq!(ranges, [0..1, 1..4]);
@@ -466,5 +482,22 @@ mod tests {
             lines("  ", 0.0, BreakWords::Never, SpaceHandling::BreakSpaces),
             [0..1, 1..2]
         );
+    }
+
+    #[test]
+    fn thai_lines_broken_again_beside_a_band_end_at_the_same_words() {
+        let text = "ภาษาไทยภาษาไทย";
+        let spans = spans(text, SpaceHandling::Hang);
+        let policy = SpacePolicy::new(&spans, 0);
+        let mut lines = Vec::new();
+        break_lines(text, &advances(text), 8.0, BreakWords::Never, false, policy, &mut lines);
+        let words: Vec<_> = lines.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(words, ["ภาษาไทย", "ภาษาไทย"]);
+        let from = "ภาษา".len();
+        assert_eq!(first_word(text, &advances(text), from, BreakWords::Never, policy), 3.0);
+        let (rest, before) = (&text[from..], policy.after(&text[..from]));
+        break_lines(rest, &advances(rest), 7.0, BreakWords::Never, false, before, &mut lines);
+        let words: Vec<_> = lines.iter().map(|r| &rest[r.clone()]).collect();
+        assert_eq!(words, ["ไทยภาษา", "ไทย"]);
     }
 }

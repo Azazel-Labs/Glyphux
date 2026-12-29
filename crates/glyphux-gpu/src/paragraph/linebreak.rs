@@ -1,5 +1,6 @@
 //! Where lines may break: Unicode's line breaking algorithm (UAX #14, whose rules the comments name: LB4 and so on),
-//! with what CSS's `line-break` and `word-break` change about it.
+//! with what CSS's `line-break` and `word-break` change about it, and between the words of Thai, Lao, Khmer and Burmese,
+//! which have no spaces to say where they end.
 //!
 //! One pass over the text, looking ahead a character or two for the few rules that ask. Most pairs of characters are
 //! settled by a table of which classes stay together, worked out when this is compiled; the rest go through the rules
@@ -8,11 +9,13 @@
 mod table;
 #[cfg(test)]
 mod tests;
+mod words;
 
 use std::str::Chars;
 
 #[allow(clippy::wildcard_imports)] // The names of the classes.
 use table::*;
+use words::{Words, is_letter};
 
 /// How a [`Span`](super::Span)'s text breaks into lines: CSS's `line-break` and `word-break`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -45,7 +48,8 @@ pub enum WordBreaking {
     /// Ideographs, kana and Hangul syllables part anywhere, other letters don't.
     #[default]
     Normal,
-    /// No letters part, whatever they are: Korean breaks at its spaces (CSS `keep-all`).
+    /// No letters part, whatever they are: Korean breaks at its spaces (CSS `keep-all`). The words of Thai, Lao, Khmer and
+    /// Burmese still do, as CSS says.
     KeepAll,
     /// All letters and digits part as ideographs do, between clusters. Punctuation keeps to its letter (CSS
     /// `break-all`).
@@ -320,6 +324,9 @@ pub(super) struct Breaks<'t, R> {
     /// Whether the last character is one of [`EASY`], or spaces after one, with nothing to remember.
     easy: bool,
     done: bool,
+    /// The words of scripts that have no spaces between them, and the text before this, which their first may be part of.
+    words: Words,
+    before_text: &'t str,
 }
 
 impl<'t, R: Fn(usize) -> LineBreaking> Breaks<'t, R> {
@@ -343,6 +350,16 @@ impl<'t, R: Fn(usize) -> LineBreaking> Breaks<'t, R> {
             half_flag: false,
             easy: false,
             done: text.is_empty(),
+            words: Words::default(),
+            before_text: "",
+        }
+    }
+
+    /// The same, of text that has `before` before it.
+    pub(super) fn after(self, before: &'t str) -> Self {
+        Self {
+            before_text: before,
+            ..self
         }
     }
 
@@ -483,7 +500,7 @@ impl<'t, R: Fn(usize) -> LineBreaking> Breaks<'t, R> {
                 chars = ahead;
                 continue;
             }
-            if !has(const { EASY | set(&[SP]) }, b) {
+            if !has(const { EASY | set(&[SP]) }, b) || b == AL && is_letter(c) {
                 break;
             }
             let at = self.end - chars.as_str().len();
@@ -543,6 +560,7 @@ impl<R: Fn(usize) -> LineBreaking> Iterator for Breaks<'_, R> {
                 return Some((at, Break::May));
             }
             let at = self.at();
+            let rest = self.chars.as_str();
             let Some(c) = self.chars.next() else { break };
             let mut next = self.see(at, c);
             let of = next.first & CLASS;
@@ -556,7 +574,13 @@ impl<R: Fn(usize) -> LineBreaking> Iterator for Breaks<'_, R> {
                 next.first = AL;
                 next.second = AL;
             }
-            let found = self.between(next);
+            // Between words of a script without spaces. Text of `break-all` parts in them too.
+            let word = of == AL && is_letter(c) && self.words.start(at, rest, self.before_text);
+            let found = if word && at > 0 {
+                Some(Break::May)
+            } else {
+                self.between(next)
+            };
             self.joiner = of == ZWJ;
             self.follow(next);
             if let Some(found) = found {
