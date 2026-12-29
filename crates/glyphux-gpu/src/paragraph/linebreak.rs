@@ -1,6 +1,6 @@
 //! Where lines may break: Unicode's line breaking algorithm (UAX #14, whose rules the comments name: LB4 and so on),
 //! with what CSS's `line-break` and `word-break` change about it, and between the words of Thai, Lao, Khmer and Burmese,
-//! which have no spaces to say where they end.
+//! which have no spaces to say where they end (with the feature `words`).
 //!
 //! One pass over the text, looking ahead a character or two for the few rules that ask. Most pairs of characters are
 //! settled by a table of which classes stay together, worked out when this is compiled; the rest go through the rules
@@ -9,6 +9,10 @@
 mod table;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "words")]
+mod words;
+#[cfg(not(feature = "words"))]
+#[path = "linebreak/no_words.rs"]
 mod words;
 
 use std::str::Chars;

@@ -12,10 +12,13 @@ categories = ["graphics", "rendering"]
 exclude = ["tests/data"]
 
 [features]
-default = ["shaping"]
+default = ["shaping", "words"]
 # OpenType text shaping with HarfRust (HarfBuzz's Rust port): ligatures, kerning (GPOS),
 # marks, complex scripts, right-to-left; paragraph layout with UAX #14 line breaking.
 shaping = ["dep:harfrust", "dep:read-fonts", "dep:unicode-bidi"]
+# Lines of Thai, Lao, Khmer and Burmese break between words, which these scripts write no spaces between: 88 KB of small
+# neural networks. Without it, they break only at spaces and where the text says.
+words = ["shaping"]
 # The shading functions translated to GLSL with naga (`glsl` module), for backends whose
 # shaders are GLSL-like (Godot).
 glsl = ["dep:naga", "naga/glsl-out"]

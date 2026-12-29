@@ -135,13 +135,15 @@ passes all 19,346 of Unicode 18's test cases for it.
 
 Thai, Lao, Khmer and Burmese write no spaces between words, so their lines end where a small neural
 network for each script finds that a word does: the ones of [ICU4X](https://github.com/unicode-org/icu4x),
-Unicode's own library, in 88 KB. Each is made ready when the first text of its script is laid out, and the
+Unicode's own library, in 88 KB (the feature `words`). Each is made ready when the first text of its script is laid out, and the
 words it found are kept for when a width changes.
 
 ## Features
 
 * `shaping` (default): OpenType shaping with [HarfRust](https://github.com/harfbuzz/harfrust)
   and the Unicode bidi algorithm (`Shaper`, `ShapingFont`, `text::layout_text`), and
-  paragraph layout with the line breaking of Unicode 18, and between the words of Thai, Lao, Khmer and Burmese.
+  paragraph layout with the line breaking of Unicode 18.
+* `words` (default): lines of Thai, Lao, Khmer and Burmese break between words, for 88 KB. Without it, they break only at
+  spaces and where the text says.
 * `glsl`: the draw shaders' functions in GLSL (`glsl::text_library`, `glsl::color_library`).
 * `spirv`: the compute kernels in SPIR-V (`spirv::kernel`).

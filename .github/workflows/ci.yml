@@ -81,6 +81,8 @@ jobs:
       - run: cargo check -p glyphux --no-default-features --all-targets
       - run: cargo check -p glyphux --no-default-features --features gpu --all-targets
       - run: cargo check -p glyphux --no-default-features --features skrifa --all-targets
+      # glyphux-gpu's shaping without the networks that find words.
+      - run: cargo clippy -p glyphux-gpu --no-default-features --features shaping --all-targets -- -D warnings
       - run: cargo doc --workspace --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings

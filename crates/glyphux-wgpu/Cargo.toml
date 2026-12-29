@@ -10,12 +10,14 @@ keywords = ["msdf", "sdf", "wgpu", "font", "text-rendering"]
 categories = ["graphics", "rendering"]
 
 [features]
-default = ["wgpu-default", "shaping"]
+default = ["wgpu-default", "shaping", "words"]
 # wgpu's default backends (Vulkan, Metal, DX12, GLES, WebGPU). Disable to pick your own via
 # your application's wgpu dependency.
 wgpu-default = ["wgpu/default"]
 # OpenType text shaping (glyphux-gpu's `shaping` feature).
 shaping = ["glyphux-gpu/shaping"]
+# Lines of Thai, Lao, Khmer and Burmese break between words (glyphux-gpu's `words` feature, 88 KB).
+words = ["shaping", "glyphux-gpu/words"]
 # glyphux-gpu's shading functions in GLSL (`glyphux_gpu::glsl`), for drawing in a host
 # engine's own shaders.
 glsl = ["glyphux-gpu/glsl"]

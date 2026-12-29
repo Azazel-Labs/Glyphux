@@ -484,6 +484,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "words")]
     #[test]
     fn thai_lines_broken_again_beside_a_band_end_at_the_same_words() {
         let text = "ภาษาไทยภาษาไทย";
