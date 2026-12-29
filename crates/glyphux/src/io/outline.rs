@@ -62,7 +62,10 @@ impl Builder {
             if self.pos != self.start {
                 self.cur.add_edge(Edge::line(self.pos, self.start));
             }
-            self.shape.add_contour(std::mem::take(&mut self.cur));
+            // As big as it is: the room it grew in is the next contour's.
+            let edges = self.cur.edges.clone();
+            self.cur.edges.clear();
+            self.shape.add_contour(Contour { edges });
         }
         self.pos = self.start;
     }

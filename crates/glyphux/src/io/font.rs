@@ -1,6 +1,8 @@
 //! Font glyph loading via the pure-Rust `ttf-parser` crate (TrueType, OpenType/CFF, CFF2,
 //! variable fonts).
 
+use std::sync::OnceLock;
+
 use super::outline::Builder;
 use crate::shape::Shape;
 
@@ -64,8 +66,9 @@ pub struct Font<'a> {
     scale: f64,
     /// How much bigger than the file has it: see [`Font::scaled`].
     enlarged: f64,
-    /// The GPOS `kern` feature's lookups; empty when kerning comes from the `kern` table.
-    kern_lookups: Vec<u16>,
+    /// The GPOS `kern` feature's lookups; empty when kerning comes from the `kern` table. Found the first time a
+    /// pair is asked about: loading a glyph needs none.
+    kern_lookups: OnceLock<Vec<u16>>,
 }
 
 impl<'a> Font<'a> {
@@ -73,12 +76,11 @@ impl<'a> Font<'a> {
     pub fn from_bytes(data: &'a [u8], index: u32, scaling: FontScaling) -> Result<Self, FontError> {
         let face = ttf_parser::Face::parse(data, index).map_err(|e| FontError::Parse(e.to_string()))?;
         let scale = scaling.factor(f64::from(face.units_per_em()));
-        let kern_lookups = gpos::kern_lookups(&face);
         Ok(Font {
             face,
             scale,
             enlarged: 1.0,
-            kern_lookups,
+            kern_lookups: OnceLock::new(),
         })
     }
 
@@ -93,7 +95,7 @@ impl<'a> Font<'a> {
             .set_variation(ttf_parser::Tag::from_bytes(&[b[0], b[1], b[2], b[3]]), value)
             .is_some();
         // Feature variations can swap the `kern` feature for another at this instance.
-        self.kern_lookups = gpos::kern_lookups(&self.face);
+        self.kern_lookups = OnceLock::new();
         set
     }
 
@@ -186,6 +188,10 @@ impl<'a> Font<'a> {
         Ok((glyph, work.unwrap_or(0)))
     }
 
+    fn kern_lookups(&self) -> &[u16] {
+        self.kern_lookups.get_or_init(|| gpos::kern_lookups(&self.face))
+    }
+
     /// Every pair with nonzero kerning as `(left, right, adjustment)`, ordered by glyph ids.
     ///
     /// From the GPOS `kern` feature when the font has one (see [`Self::kerning`]): the list is
@@ -193,8 +199,9 @@ impl<'a> Font<'a> {
     /// subtables, and the flag tells that class-based subtables exist too: query
     /// [`Self::kerning`] per pair to include those.
     pub fn kerning_pairs(&self) -> (Vec<(u16, u16, f64)>, bool) {
-        if !self.kern_lookups.is_empty() {
-            let pairs = gpos::pairs(&self.face, &self.kern_lookups)
+        let lookups = self.kern_lookups();
+        if !lookups.is_empty() {
+            let pairs = gpos::pairs(&self.face, lookups)
                 .into_iter()
                 .map(|((l, r), v)| (l, r, v * self.scale))
                 .collect();
@@ -231,8 +238,9 @@ impl<'a> Font<'a> {
     /// Otherwise it comes from the legacy `kern` table: additive and override subtables combined
     /// in order, without cross-stream, minimum-distance, variable or contextual kerning.
     pub fn kerning(&self, left: u16, right: u16) -> f64 {
-        if !self.kern_lookups.is_empty() {
-            return gpos::kerning(&self.face, &self.kern_lookups, left, right) * self.scale;
+        let lookups = self.kern_lookups();
+        if !lookups.is_empty() {
+            return gpos::kerning(&self.face, lookups, left, right) * self.scale;
         }
         let mut value = 0.0;
         for (format, replace) in kerning::subtables(self.kern_data()) {
