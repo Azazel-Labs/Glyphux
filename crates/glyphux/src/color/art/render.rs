@@ -3,6 +3,7 @@
 use super::{ArtPaint, ArtStep, ColorImage, ColorPicture, ColorShapes, premultiply};
 use crate::color::source_over;
 use crate::io::MAX_PNG_SIDE;
+use crate::sort::Sort as _;
 use crate::{Segment, Shape, Vec2};
 
 mod blend;
@@ -238,7 +239,7 @@ fn accumulate(rises: &mut [f32], stride: usize, high: usize, a: [f32; 2], b: [f3
             for (cut, side) in cuts[1..3].iter_mut().zip([0.0, end]) {
                 *cut = (a[1] + (side - a[0]) / slope).clamp(from, to);
             }
-            cuts[1..3].sort_by(f32::total_cmp);
+            cuts[1..3].order_by(f32::total_cmp);
         }
         for c in cuts.windows(2).filter(|c| c[0] < c[1]) {
             let (x0, x1) = (at(c[0]).clamp(0.0, end), at(c[1]).clamp(0.0, end));

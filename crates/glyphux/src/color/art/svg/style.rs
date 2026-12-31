@@ -3,6 +3,7 @@
 use super::names::NAMES;
 use crate::io::svg::{Element, Lexer, attr};
 use crate::shape::FillRule;
+use crate::sort::Sort as _;
 
 /// What fills a shape or its outline.
 #[derive(Clone, Debug, PartialEq)]
@@ -250,7 +251,7 @@ impl<'a> Sheet<'a> {
                 out.push(Rule { selector, declarations });
             }
         }
-        out.sort_by_key(|r| r.selector.weight());
+        out.order_by_key(|r| r.selector.weight());
         Sheet(out)
     }
 

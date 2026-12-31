@@ -10,6 +10,7 @@
 use crate::edge::{Edge, EdgeColor, Segment};
 use crate::math::Vec2;
 use crate::shape::{Contour, FillRule, Shape};
+use crate::sort::Sort as _;
 
 /// Recursion limit of the intersection search (each level halves a curve).
 const MAX_DEPTH: u32 = 48;
@@ -89,7 +90,7 @@ impl Shape {
             .collect();
         // From left to right, so each segment only meets those that start before it ends.
         let mut by_left: Vec<usize> = (0..segments.len()).collect();
-        by_left.sort_unstable_by(|&a, &b| boxes[a].0.x.total_cmp(&boxes[b].0.x));
+        by_left.order_by(|&a, &b| boxes[a].0.x.total_cmp(&boxes[b].0.x));
         for (k, &one) in by_left.iter().enumerate() {
             let right = boxes[one].1.x + same;
             for &other in by_left[k + 1..].iter().take_while(|&&o| boxes[o].0.x <= right) {
@@ -192,7 +193,7 @@ impl Shape {
             for k in range {
                 let s = segments[k].1;
                 let mut ts = std::mem::take(&mut cuts[k]);
-                ts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                ts.order_by(|a, b| a.0.total_cmp(&b.0));
                 ts.dedup_by(|a, b| (a.1 - b.1).length() <= same);
                 let (mut from, mut from_at) = (0.0, s.start());
                 for &(t, at) in ts.iter().chain(std::iter::once(&(1.0, s.end()))) {
@@ -448,7 +449,7 @@ struct Starts(Vec<(f64, usize)>);
 impl Starts {
     fn new(pieces: &[Segment]) -> Self {
         let mut v: Vec<(f64, usize)> = pieces.iter().enumerate().map(|(k, p)| (p.start().x, k)).collect();
-        v.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        v.order_by(|a, b| a.0.total_cmp(&b.0));
         Starts(v)
     }
 

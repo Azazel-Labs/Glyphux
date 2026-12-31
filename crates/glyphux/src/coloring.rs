@@ -6,6 +6,7 @@
 use crate::edge::{Edge, EdgeColor};
 use crate::math::Vec2;
 use crate::shape::{Contour, Shape};
+use crate::sort::Sort as _;
 
 /// Edge coloring strategy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -375,7 +376,7 @@ pub fn edge_coloring_by_distance(shape: &mut Shape, angle_threshold: f64, seed: 
             let dy = (blo.y - hi.y).max(lo.y - bhi.y).max(0.0);
             (dx * dx + dy * dy, j)
         }));
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.order_by(|a, b| a.0.total_cmp(&b.0));
     };
     let mut near: Vec<(f64, usize)> = Vec::with_capacity(ns);
     // Greedy: color splines in order of how constrained they are; choose the palette color
@@ -401,7 +402,7 @@ pub fn edge_coloring_by_distance(shape: &mut Shape, angle_threshold: f64, seed: 
         }
         crowd_vals.push(smallest.iter().sum::<f64>());
     }
-    order.sort_by(|&a, &b| crowd_vals[a].total_cmp(&crowd_vals[b]));
+    order.order_by(|&a, &b| crowd_vals[a].total_cmp(&crowd_vals[b]));
     for &i in &order {
         let mut best = None;
         let mut best_score = -1.0;

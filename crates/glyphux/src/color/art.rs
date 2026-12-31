@@ -9,6 +9,7 @@ use super::{Affine, ColorError, ColorLine, ColorStop, Extend, FontPalette, paint
 use crate::io::decode_png;
 use crate::io::font::{Font, ttf_parser};
 use crate::io::png::encode_png;
+use crate::sort::Sort as _;
 use crate::{Bounds, Contour, Edge, Segment, Shape, Vec2};
 use ttf_parser::colr::{self, CompositeMode, Painter};
 use ttf_parser::cpal;
@@ -354,7 +355,7 @@ fn line(stops: impl Iterator<Item = colr::ColorStop>, extend: colr::GradientExte
             color: color(s.color),
         })
         .collect();
-    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    stops.order_by(|a, b| a.offset.total_cmp(&b.offset));
     let extend = match extend {
         colr::GradientExtend::Pad => Extend::Pad,
         colr::GradientExtend::Repeat => Extend::Repeat,
