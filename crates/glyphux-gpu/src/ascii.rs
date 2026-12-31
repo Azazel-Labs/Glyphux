@@ -64,9 +64,14 @@ fn off(tag: Tag, features: &[Feature]) -> bool {
 /// A glyph that must go through the shaper.
 const SHAPED: u32 = u32::MAX;
 /// A pair not measured yet.
-const UNKNOWN: i32 = i32::MIN;
-/// A pair that didn't shape as two kerned glyphs.
-const NOT_KERNING: i32 = i32::MIN + 1;
+const UNKNOWN: i16 = i16::MIN;
+/// A pair that didn't shape as two kerned glyphs, or is kerned by more than this kind of number holds.
+const NOT_KERNING: i16 = i16::MIN + 1;
+
+/// What a pair adds, as it's kept.
+fn kept(kern: i32) -> Option<i16> {
+    i16::try_from(kern).ok().filter(|&k| k > NOT_KERNING)
+}
 
 /// The scripts a piece of ASCII can be shaped in, each with its own kerning: the font's
 /// lookups for Latin, for common characters, and for no script (text with no letters, whose
@@ -117,7 +122,7 @@ pub(crate) struct Ascii {
     follow: [u128; COUNT],
     /// What each pair adds to its first glyph's advance, by [`AsciiScript`], as measured:
     /// `COUNT * COUNT` each once one is measured.
-    pairs: [Vec<i32>; 3],
+    pairs: [Vec<i16>; 3],
 }
 
 impl Ascii {
@@ -213,7 +218,7 @@ impl Ascii {
             [(a, [0, 0, xa, 0]), (b, [0, 0, xb, 0])]
                 if *a == self.glyphs[i] && *b == self.glyphs[j] && *xb == self.advances[j] =>
             {
-                xa - self.advances[i]
+                kept(xa - self.advances[i]).unwrap_or(NOT_KERNING)
             }
             _ => NOT_KERNING,
         };
@@ -247,7 +252,7 @@ impl Ascii {
             let Some(i) = self.simple(c) else { return false };
             let kern = (g.advance / scale).round() as i32 - self.advances[i];
             let plain = g.glyph == self.glyphs[i] && g.cluster == (range.start + k) as u32 && g.x == pen && g.y == 0.0;
-            if !plain || (kern != 0 && (!self.kerned[i] || k + 1 == bytes.len())) {
+            if !plain || kept(kern).is_none() || (kern != 0 && (!self.kerned[i] || k + 1 == bytes.len())) {
                 return false;
             }
             pen += g.advance;
@@ -260,7 +265,8 @@ impl Ascii {
             let i = usize::from(w[0] - FIRST);
             if self.kerned[i] {
                 let j = usize::from(w[1] - FIRST);
-                pairs[i * COUNT + j] = (glyphs[k].advance / scale).round() as i32 - self.advances[i];
+                let kern = (glyphs[k].advance / scale).round() as i32 - self.advances[i];
+                pairs[i * COUNT + j] = kept(kern).unwrap_or(NOT_KERNING);
             }
         }
         true
@@ -325,7 +331,7 @@ impl Ascii {
                 if self.follow[i] & (1 << j) != 0 || kern == UNKNOWN || kern == NOT_KERNING {
                     return None;
                 }
-                advance += kern;
+                advance += i32::from(kern);
                 next = Some(j);
             }
             let advance = advance as f32 * scale;
@@ -356,7 +362,7 @@ impl Ascii {
             if self.kerned[i]
                 && let Some(&next) = bytes.get(k + 1)
             {
-                advance += pairs[i * COUNT + usize::from(next - FIRST)];
+                advance += i32::from(pairs[i * COUNT + usize::from(next - FIRST)]);
             }
             let advance = advance as f32 * scale;
             out.push(crate::shaping::ShapedGlyph {
@@ -995,6 +1001,16 @@ mod tests {
     }
 
     /// The glyphs remembered for ASCII are the character map's, in a variable instance too.
+    /// A pair kerned by more than a font's own numbers hold (several lookups may add up) goes through the shaper.
+    #[test]
+    fn a_pair_is_kept_in_a_fonts_own_numbers() {
+        assert_eq!(
+            [0, -120, 32767, -32766].map(kept),
+            [Some(0), Some(-120), Some(32767), Some(-32766)]
+        );
+        assert_eq!([32768, -32767, -32768, -40000].map(kept), [None; 4]);
+    }
+
     /// A shaper starts from the pairs earlier shapers measured in the same font file, face and
     /// design-space point, with the same features and a language that shapes the same,
     /// whatever ids they gave it, and from no pairs for any other.
