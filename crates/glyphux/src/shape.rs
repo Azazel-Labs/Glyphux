@@ -2,6 +2,7 @@
 
 use crate::edge::{Edge, Segment};
 use crate::math::Vec2;
+use crate::sort::Sort as _;
 
 /// Fill rule used to decide which regions of a (possibly self-overlapping) shape are inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -356,7 +357,7 @@ impl Shape {
             // full vote below.
             order.clear();
             order.extend(c.edges.iter().enumerate().map(|(i, e)| (e.segment.length(), i)));
-            order.sort_by(|a, b| b.0.total_cmp(&a.0));
+            order.order_by(|a, b| b.0.total_cmp(&a.0));
             let (mut pos, mut neg) = (0usize, 0usize);
             let mut vote = 0.0;
             for &(len, i) in order.iter().take(4) {
@@ -424,7 +425,7 @@ impl Shape {
                 e.segment.scanline_crossings(y, out);
             }
         }
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.order_by(|a, b| a.0.total_cmp(&b.0));
     }
 }
 

@@ -1,5 +1,6 @@
 use super::{Affine, ColorError, ColorGlyph, ColorLayer, ColorLine, ColorStop, Extend, Paint, paints, srgb_to_linear};
 use crate::io::font::{Font, ttf_parser};
+use crate::sort::Sort as _;
 use crate::{Segment, Shape, Vec2};
 use ttf_parser::colr::{self, Painter};
 
@@ -103,7 +104,7 @@ fn line(stops: impl Iterator<Item = colr::ColorStop>, extend: colr::GradientExte
             color: color(s.color),
         })
         .collect();
-    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    stops.order_by(|a, b| a.offset.total_cmp(&b.offset));
     ColorLine {
         stops,
         extend: match extend {

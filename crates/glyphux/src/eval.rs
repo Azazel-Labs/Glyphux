@@ -16,6 +16,7 @@
 use crate::edge::{CubicData, LineData, QuadData, Segment, SignedDistance, pseudo_extend};
 use crate::math::{Vec2, median};
 use crate::shape::Shape;
+use crate::sort::Sort as _;
 
 pub(crate) const NONE: u32 = u32::MAX;
 
@@ -241,7 +242,7 @@ impl PreparedShape {
                 _ => e.segment().curve_crossings(y, out),
             }
         }
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.order_by(|a, b| a.0.total_cmp(&b.0));
     }
 }
 

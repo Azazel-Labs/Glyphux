@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::{ColorError, ColorGlyph, Paint, source_over};
+use crate::sort::Sort as _;
 use crate::{Bitmap, FillRule, Projection, Vec2, rasterize};
 
 pub const NO_RECIPE: u32 = u32::MAX;
@@ -460,7 +461,7 @@ fn make_tiles(labels: &[u32], outer: &[f64], h: usize, grid: u32, margin: f64) -
                     });
                 }
                 let mut ids: Vec<_> = counts.into_iter().collect();
-                ids.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                ids.order_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
                 if ids.len() == 4 {
                     ids.rotate_left(1);
                 }

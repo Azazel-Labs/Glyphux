@@ -1,6 +1,8 @@
 //! Minimal dependency-free PNG decoder, for the pictures color fonts hold: every color type and
 //! bit depth, to 8-bit RGBA. Interlaced files are not supported, and color profiles are ignored.
 
+use crate::sort::Sort as _;
+
 /// The largest width and height [`decode_png`] accepts: far past any font's pictures, and small
 /// enough that a damaged header cannot ask for much memory.
 pub const MAX_PNG_SIDE: u32 = 4096;
@@ -193,7 +195,7 @@ impl Huffman {
         }
         counts[0] = 0;
         let mut symbols: Vec<u16> = (0..lengths.len() as u16).filter(|&s| lengths[s as usize] > 0).collect();
-        symbols.sort_by_key(|&s| lengths[s as usize]);
+        symbols.order_by_key(|&s| lengths[s as usize]);
         Huffman { counts, symbols }
     }
 
