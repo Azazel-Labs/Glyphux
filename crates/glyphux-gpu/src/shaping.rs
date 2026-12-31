@@ -7,8 +7,6 @@
 //! [`crate::text::layout_shaped`] turns into quads from the glyph atlas. Glyph outlines come
 //! from the same font file through glyphux's font loader, so glyph ids always agree.
 
-use std::sync::Arc;
-
 use glyphux::Shape;
 use glyphux::io::font::{Font as OutlineFont, FontMetrics, FontScaling};
 use harfrust::{Buffer, BufferFlags, Direction, Feature, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont};
@@ -19,6 +17,7 @@ use read_fonts::{ReadError, TableProvider};
 
 use crate::ascii::AsciiScript;
 use crate::features::{Ranged, global};
+use crate::font_data::{FontData, WeakFontData};
 
 pub use harfrust;
 
@@ -27,7 +26,7 @@ pub struct ShapingFont {
     /// Id used in the atlas' [`crate::GlyphKey`]s and to find [`Shaper`]'s cached plans;
     /// unique per font *and* variation instance *and* scale.
     pub id: u32,
-    data: Arc<Vec<u8>>,
+    data: FontData,
     index: u32,
     variations: Vec<([u8; 4], f32)>,
     instance: harfrust::Font,
@@ -65,13 +64,17 @@ fn by_language(font: &harfrust::Font) -> bool {
 const NO_GLYPH: u32 = u32::MAX;
 
 impl ShapingFont {
-    /// Parses a font (index `index` of a collection). `None` if it is not a font.
-    pub fn new(id: u32, data: Arc<Vec<u8>>, index: u32) -> Option<Self> {
+    /// Parses a font (index `index` of a collection). `None` if it is not a font. A font that's part of the program
+    /// (`&'static [u8]`) is read where it is; any other is an `Arc<Vec<u8>>`.
+    pub fn new(id: u32, data: impl Into<FontData>, index: u32) -> Option<Self> {
+        Self::read(id, data.into(), index)
+    }
+
+    fn read(id: u32, data: FontData, index: u32) -> Option<Self> {
         let metrics = OutlineFont::from_bytes(&data, index, FontScaling::EmNormalized)
             .ok()?
             .metrics();
-        let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
-        let instance = harfrust::Font::new(harfrust::font::Blob::from(blob), index)?;
+        let instance = harfrust::Font::new(harfrust::font::Blob::from(data.blob()), index)?;
         let units_per_em = instance.units_per_em().max(1) as f32;
         // Variations don't change the character map, so this holds for every instance.
         let charmap = instance.charmap();
@@ -365,7 +368,7 @@ struct KeptAscii {
 struct AsciiOrigin {
     /// Held weakly, so the font's bytes go when nothing else holds them, and the address stays
     /// this font's while the analysis is kept.
-    data: std::sync::Weak<Vec<u8>>,
+    data: WeakFontData,
     index: u32,
     variations: Vec<([u8; 4], u32)>,
 }
@@ -373,7 +376,7 @@ struct AsciiOrigin {
 impl AsciiOrigin {
     fn of(font: &ShapingFont) -> AsciiOrigin {
         AsciiOrigin {
-            data: Arc::downgrade(&font.data),
+            data: font.data.downgrade(),
             index: font.index,
             variations: font.variations.iter().map(|&(t, v)| (t, v.to_bits())).collect(),
         }
@@ -381,8 +384,8 @@ impl AsciiOrigin {
 
     /// Whether both are of the same font, face and point, while the font is still loaded.
     fn same(&self, other: &AsciiOrigin) -> bool {
-        self.data.ptr_eq(&other.data)
-            && self.data.strong_count() > 0
+        self.data.same(&other.data)
+            && self.data.is_loaded()
             && self.index == other.index
             && self.variations == other.variations
     }
@@ -433,11 +436,11 @@ mod shared_ascii {
     /// Adds what `ascii` learned to the shared analysis of `origin`'s font with `features` in
     /// `language`.
     pub(super) fn publish(origin: &AsciiOrigin, features: &[Feature], language: Option<&Language>, ascii: &Ascii) {
-        if origin.data.strong_count() == 0 {
+        if !origin.data.is_loaded() {
             return;
         }
         let mut shared = shared();
-        shared.retain(|k| k.origin.data.strong_count() > 0);
+        shared.retain(|k| k.origin.data.is_loaded());
         if let Some(kept) = shared.iter_mut().find(|k| k.is(origin, features, language)) {
             kept.ascii.learn(ascii);
             return;
@@ -903,11 +906,36 @@ impl Shaper {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn font(id: u32, file: &str) -> ShapingFont {
         let path = format!("{}/../../examples/web-demo/assets/{file}", env!("CARGO_MANIFEST_DIR"));
         ShapingFont::new(id, Arc::new(std::fs::read(path).unwrap()), 0).unwrap()
+    }
+
+    /// A font in the program is read where it is, shapes as a loaded one does, and shares what's learned of it.
+    #[test]
+    fn a_font_in_the_program_is_read_in_place() {
+        const BYTES: &[u8] = include_bytes!("../../../examples/web-demo/assets/InterVariable-Latin.ttf");
+        let built_in = |id| ShapingFont::new(id, BYTES, 0).unwrap();
+        assert!(
+            std::ptr::eq(built_in(0).data.as_ptr(), BYTES.as_ptr()),
+            "the font was copied"
+        );
+        let mut shaper = Shaper::new();
+        let loaded = shaper.shape_line(&font(1, "InterVariable-Latin.ttf"), "Watery office, AV 12");
+        assert_eq!(
+            shaper.shape_line(&built_in(2), "Watery office, AV 12").glyphs.len(),
+            loaded.glyphs.len()
+        );
+        let (a, b) = (AsciiOrigin::of(&built_in(3)), AsciiOrigin::of(&built_in(4)));
+        assert!(a.same(&b), "the program's font isn't the same as itself");
+        assert!(
+            !a.same(&AsciiOrigin::of(&font(5, "InterVariable-Latin.ttf"))),
+            "a loaded copy isn't the program's font"
+        );
     }
 
     /// Text in a language a font has nothing for comes out as with that language asked for, and what's kept to shape

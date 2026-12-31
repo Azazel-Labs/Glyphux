@@ -24,6 +24,8 @@ mod cpu;
 #[cfg(feature = "shaping")]
 mod features;
 pub mod field;
+#[cfg(feature = "shaping")]
+mod font_data;
 #[cfg(feature = "glsl")]
 pub mod glsl;
 #[cfg(feature = "hlsl")]
@@ -41,6 +43,8 @@ pub use atlas::{
     AtlasConfig, AtlasConfigError, AtlasField, AtlasFormat, AtlasGlyph, AtlasStats, Generator, GlyphAtlas, GlyphKey,
 };
 pub use field::{Batch, Binding, FieldJob, FieldLayout, Kernel, PreparedJob, TILE, pack, prepare_job, shader_source};
+#[cfg(feature = "shaping")]
+pub use font_data::FontData;
 pub use glyphux;
 pub use glyphux::gpu::{FieldKind, GpuShape};
 #[cfg(feature = "shaping")]
