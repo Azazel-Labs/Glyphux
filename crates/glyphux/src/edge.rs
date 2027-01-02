@@ -560,10 +560,10 @@ pub(crate) fn line_signed_distance(a: Vec2, b: Vec2, p: Vec2) -> (SignedDistance
 /// Precomputed data for line segment distance queries.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LineData {
-    ab: Vec2,
+    pub(crate) ab: Vec2,
     /// 1/|ab|^2 and 1/|ab| (0 for a degenerate segment).
-    inv_len2: f64,
-    inv_len: f64,
+    pub(crate) inv_len2: f64,
+    pub(crate) inv_len: f64,
 }
 
 impl LineData {
@@ -714,23 +714,23 @@ pub(crate) fn rtsafe(f: &impl Fn(f64) -> [f64; 3], mut lo: f64, mut hi: f64, flo
 /// Precomputed data for quadratic segment distance queries.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct QuadData {
-    ab: Vec2,
-    br: Vec2,
-    ca: f64,
-    cb: f64,
-    cc0: f64,
+    pub(crate) ab: Vec2,
+    pub(crate) br: Vec2,
+    pub(crate) ca: f64,
+    pub(crate) cb: f64,
+    pub(crate) cc0: f64,
     /// 1/ca, cb/ca, cc0/ca (when the cubic term is significant).
-    inv_ca: f64,
-    cb_n: f64,
-    cc0_n: f64,
-    dir0: Vec2,
-    dir1: Vec2,
-    unit0: Vec2,
-    unit1: Vec2,
-    inv_len2_0: f64,
-    inv_len2_1: f64,
+    pub(crate) inv_ca: f64,
+    pub(crate) cb_n: f64,
+    pub(crate) cc0_n: f64,
+    pub(crate) dir0: Vec2,
+    pub(crate) dir1: Vec2,
+    pub(crate) unit0: Vec2,
+    pub(crate) unit1: Vec2,
+    pub(crate) inv_len2_0: f64,
+    pub(crate) inv_len2_1: f64,
     /// The least value of f'(t) - cc in `[0, 1]` (see [`Self::signed_distance_warm`]).
-    slope_min: f64,
+    pub(crate) slope_min: f64,
 }
 
 impl QuadData {

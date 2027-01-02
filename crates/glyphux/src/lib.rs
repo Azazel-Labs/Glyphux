@@ -45,6 +45,7 @@ mod resolve;
 pub mod shape;
 pub(crate) mod solver;
 mod sort;
+mod tile;
 pub mod transform;
 
 pub use batch::par_map;

@@ -134,24 +134,7 @@ impl<'a> Field<'a> {
         let mut diff = [vec![0f32; len], vec![0f32; len], vec![0f32; len]];
         let mut dist = vec![0f32; len];
         let mut side = vec![0u8; len];
-        {
-            let [c0, c1, c2] = &mut ch;
-            let [d0, d1, d2] = &mut diff;
-            for (i, p) in data.chunks_exact(N).enumerate() {
-                let m = median(p[0], p[1], p[2]);
-                med[i] = m;
-                (c0[i], c1[i], c2[i]) = (p[0], p[1], p[2]);
-                d0[i] = p[1] - p[0];
-                d1[i] = p[2] - p[1];
-                d2[i] = p[0] - p[2];
-                dist[i] = (m - z).abs();
-                let mut sb = 0u8;
-                for k in 0..3 {
-                    sb |= ((p[k] > z) as u8) << k | ((p[k] < z) as u8) << (k + 3);
-                }
-                side[i] = sb;
-            }
-        }
+        split(data, N, z, &mut med, &mut ch, &mut diff, &mut dist, &mut side);
         Field {
             data,
             n: N,
@@ -196,6 +179,56 @@ impl<'a> Field<'a> {
             out[i] = top + (bot - top) * ty;
         }
         out
+    }
+}
+
+warpforge::wide! {
+/// Fills the columns of a [`Field`] from the `data` of texels with `n` channels.
+fn split(
+    data: &[f32],
+    n: usize,
+    z: f32,
+    med: &mut [f32],
+    ch: &mut [Vec<f32>; 3],
+    diff: &mut [Vec<f32>; 3],
+    dist: &mut [f32],
+    side: &mut [u8],
+) {
+    match n {
+        3 => channels::<3>(data, ch),
+        _ => channels::<4>(data, ch),
+    }
+    let len = med.len();
+    let [c0, c1, c2] = ch;
+    let (c0, c1, c2) = (&c0[..len], &c1[..len], &c2[..len]);
+    let dist = &mut dist[..len];
+    for i in 0..len {
+        let m = median(c0[i], c1[i], c2[i]);
+        med[i] = m;
+        dist[i] = (m - z).abs();
+    }
+    for (out, (a, b)) in diff.iter_mut().zip([(c0, c1), (c1, c2), (c2, c0)]) {
+        let out = &mut out[..len];
+        for i in 0..len {
+            out[i] = b[i] - a[i];
+        }
+    }
+    let side = &mut side[..len];
+    for (k, c) in [c0, c1, c2].into_iter().enumerate() {
+        for i in 0..len {
+            side[i] |= u8::from(c[i] > z) << k | u8::from(c[i] < z) << (k + 3);
+        }
+    }
+}
+}
+
+/// The first three channels of `data`, apart.
+#[inline(always)]
+fn channels<const N: usize>(data: &[f32], ch: &mut [Vec<f32>; 3]) {
+    let texels = data.as_chunks::<N>().0;
+    let [c0, c1, c2] = ch;
+    for (((p, c0), c1), c2) in texels.iter().zip(c0).zip(c1).zip(c2) {
+        (*c0, *c1, *c2) = (p[0], p[1], p[2]);
     }
 }
 
@@ -649,6 +682,7 @@ fn dir_pass(out: &mut [u32], hit: &[u8], cd: &[f32], nd: &[f32], dir: u32) {
     }
 }
 
+warpforge::wide! {
 /// Direction masks of all texels (see [`Corrector::dirs`]). `spans`: of a horizontal, a vertical
 /// and a diagonal step, to keep only certain artifacts and sign inversions.
 fn artifact_gates(f: &Field<'_>, spans: Option<[f32; 3]>) -> Vec<u32> {
@@ -717,6 +751,7 @@ fn artifact_gates(f: &Field<'_>, spans: Option<[f32; 3]>) -> Vec<u32> {
     }
     dirs
 }
+}
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
@@ -772,11 +807,13 @@ fn near_pairs_impl(dist: &[f32], side: &[u8], w: usize, h: usize, radii: [f32; 3
     out
 }
 
+warpforge::wide! {
 /// Pairs of neighboring texels whose distances to the edge sum to less than the radius of
 /// their direction (`radii`: horizontal, vertical, diagonal) and that have a channel crossing
 /// zero between them, as bits per first texel.
 fn near_pairs(f: &Field<'_>, radii: [f32; 3]) -> Vec<u8> {
     near_pairs_impl(&f.dist, &f.side, f.w as usize, f.h as usize, radii)
+}
 }
 
 /// Checks the texel against its 8 neighbors.

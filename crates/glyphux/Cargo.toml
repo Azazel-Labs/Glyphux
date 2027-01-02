@@ -22,6 +22,8 @@ skrifa = ["dep:skrifa"]
 image = ["dep:image"]
 
 [dependencies]
+# Loops over rows of texels, compiled for AVX2 too: `wide!` alone, which has no dependencies.
+warpforge = { version = "0.61", default-features = false }
 ttf-parser = { version = "0.25", optional = true, default-features = false, features = ["std", "variable-fonts", "gvar-alloc", "opentype-layout"] }
 bytemuck = { workspace = true, optional = true }
 skrifa = { version = "0.50", optional = true, default-features = false, features = ["std"] }

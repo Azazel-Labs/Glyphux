@@ -7,6 +7,7 @@ use crate::correction::{DistanceCheckMode, ErrorCorrectionConfig, correct_msdf};
 use crate::eval::{Dist, Evaluator, PreparedShape};
 use crate::math::{Vec2, median};
 use crate::shape::{FillRule, Shape};
+use crate::tile;
 use crate::transform::{DistanceMapping, Transform};
 
 /// Options shared by all generators.
@@ -135,7 +136,7 @@ fn store<const N: usize, const NC: usize>(px: &mut [f32], d: &Dist, m: &Distance
 }
 
 /// Side of the square texel tiles used for edge culling.
-const TILE: usize = 8;
+const TILE: usize = tile::SIDE;
 
 fn run<const N: usize, const NC: usize, const TD: bool>(
     out: &mut Bitmap<N>,
@@ -170,6 +171,21 @@ fn run<const N: usize, const NC: usize, const TD: bool>(
                 let pa = proj.unproject(Vec2::new(x0 as f64 + 0.5, ya));
                 let pb = proj.unproject(Vec2::new((x1 - 1) as f64 + 0.5, yb));
                 ev.set_tile(pa.min(pb), pa.max(pb));
+                if tile::USED {
+                    // A short tile goes on past its end, as far as the last texel again and again.
+                    let ys = core::array::from_fn(|rr| proj.unproject(Vec2::new(0.0, ty(r0 + rr.min(rows - 1)))).y);
+                    let xs =
+                        core::array::from_fn(|x| proj.unproject(Vec2::new((x0 + x).min(x1 - 1) as f64 + 0.5, ya)).x);
+                    let mut dists = [[[0.0; 4]; TILE]; TILE];
+                    ev.tile(&xs, &ys, &mut dists);
+                    for (rr, dists) in dists[..rows].iter().enumerate() {
+                        let row = &mut chunk[(rr * w + x0) * N..(rr * w + x1) * N];
+                        for (px, d) in row.chunks_exact_mut(N).zip(dists) {
+                            store::<N, NC>(px, d, &mapping);
+                        }
+                    }
+                    continue;
+                }
                 // Serpentine order inside the tile keeps consecutive queries adjacent.
                 for rr in 0..rows {
                     let y = ty(r0 + rr);

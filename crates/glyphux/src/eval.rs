@@ -17,11 +17,12 @@ use crate::edge::{CubicData, LineData, QuadData, Segment, SignedDistance, pseudo
 use crate::math::{Vec2, median};
 use crate::shape::Shape;
 use crate::sort::Sort as _;
+use crate::tile::Tiles;
 
 pub(crate) const NONE: u32 = u32::MAX;
 
 /// Relative margin applied to squared culling thresholds.
-const CULL_MARGIN: f64 = 1.0 + 1e-9;
+pub(crate) const CULL_MARGIN: f64 = 1.0 + 1e-9;
 
 /// An edge with everything needed for fast distance queries.
 #[derive(Clone, Debug)]
@@ -108,7 +109,7 @@ pub(crate) struct Hot {
 
 impl Hot {
     #[inline(always)]
-    fn bbox_dist2(&self, p: Vec2) -> f64 {
+    pub(crate) fn bbox_dist2(&self, p: Vec2) -> f64 {
         let dx = (self.bmin.x - p.x).max(p.x - self.bmax.x).max(0.0);
         let dy = (self.bmin.y - p.y).max(p.y - self.bmax.y).max(0.0);
         dx * dx + dy * dy
@@ -275,12 +276,6 @@ impl Chan {
         }
     }
 
-    /// Closest perpendicular candidate on the side of the nearest true distance.
-    #[inline(always)]
-    fn bucket(&self) -> f64 {
-        if self.sd.distance < 0.0 { self.neg } else { self.pos }
-    }
-
     /// Pseudo-distance to the nearest edge, or +inf if there is none.
     #[inline(always)]
     fn near_pseudo(&self, edges: &[PEdge], p: Vec2) -> f64 {
@@ -393,47 +388,61 @@ fn pick(bucket: f64, near_pseudo: f64) -> f64 {
     }
 }
 
-/// Merge accumulator remembering which contour owns each channel's nearest edge.
+/// What a contour's edges gave for a point: the nearest of each channel and of any color.
 #[derive(Clone, Copy)]
-struct Acc<const NC: usize> {
-    sd: [SignedDistance; NC],
-    owner: [usize; NC],
-    neg: [f64; NC],
-    pos: [f64; NC],
-    tsd: SignedDistance,
+pub(crate) struct Found {
+    pub sd: [SignedDistance; 3],
+    /// Pseudo-distances to the nearest edges, or +inf where there are none.
+    pub pseudo: [f64; 3],
+    pub neg: [f64; 3],
+    pub pos: [f64; 3],
+    pub tsd: SignedDistance,
 }
 
-impl<const NC: usize> Acc<NC> {
-    const EMPTY: Self = Acc {
-        sd: [SignedDistance::INFINITE; NC],
-        owner: [usize::MAX; NC],
-        neg: [-f64::MAX; NC],
-        pos: [f64::MAX; NC],
+impl Found {
+    const NONE: Self = Found {
+        sd: [SignedDistance::INFINITE; 3],
+        pseudo: [f64::INFINITY; 3],
+        neg: [-f64::MAX; 3],
+        pos: [f64::MAX; 3],
         tsd: SignedDistance::INFINITE,
     };
 
-    #[inline(always)]
-    fn merge(&mut self, st: &State<NC>, i: usize) {
+    fn of<const NC: usize>(st: &State<NC>, edges: &[PEdge], p: Vec2) -> Self {
+        let mut f = Self::NONE;
         for c in 0..NC {
             let ch = &st.ch[c];
-            if ch.sd.closer_than(&self.sd[c]) {
-                self.sd[c] = ch.sd;
-                self.owner[c] = if ch.near == NONE { usize::MAX } else { i };
+            f.sd[c] = ch.sd;
+            f.pseudo[c] = ch.near_pseudo(edges, p);
+            f.neg[c] = ch.neg;
+            f.pos[c] = ch.pos;
+        }
+        f.tsd = st.tsd;
+        f
+    }
+
+    /// Takes what is nearer in `o`.
+    #[inline(always)]
+    fn merge<const NC: usize>(&mut self, o: &Found) {
+        for c in 0..NC {
+            if o.sd[c].closer_than(&self.sd[c]) {
+                self.sd[c] = o.sd[c];
+                self.pseudo[c] = o.pseudo[c];
             }
-            if ch.neg > self.neg[c] {
-                self.neg[c] = ch.neg;
+            if o.neg[c] > self.neg[c] {
+                self.neg[c] = o.neg[c];
             }
-            if ch.pos < self.pos[c] {
-                self.pos[c] = ch.pos;
+            if o.pos[c] < self.pos[c] {
+                self.pos[c] = o.pos[c];
             }
         }
-        if st.tsd.closer_than(&self.tsd) {
-            self.tsd = st.tsd;
+        if o.tsd.closer_than(&self.tsd) {
+            self.tsd = o.tsd;
         }
     }
 
     #[inline(always)]
-    fn resolve(&self, pseudo: &[[f64; 3]]) -> Dist {
+    fn resolve<const NC: usize>(&self) -> Dist {
         let mut d = [0.0; 4];
         for c in 0..NC {
             let bucket = if self.sd[c].distance < 0.0 {
@@ -441,12 +450,7 @@ impl<const NC: usize> Acc<NC> {
             } else {
                 self.pos[c]
             };
-            let ps = if self.owner[c] == usize::MAX {
-                f64::INFINITY
-            } else {
-                pseudo[self.owner[c]][c]
-            };
-            d[c] = pick(bucket, ps);
+            d[c] = pick(bucket, self.pseudo[c]);
         }
         d[3] = self.tsd.distance;
         d
@@ -469,26 +473,27 @@ fn scalar<const NC: usize>(d: &Dist) -> f64 {
 
 /// Reusable per-thread evaluator.
 pub(crate) struct Evaluator<'a, const NC: usize, const TD: bool> {
-    shape: &'a PreparedShape,
-    overlap: bool,
+    pub(crate) shape: &'a PreparedShape,
+    pub(crate) overlap: bool,
     states: Vec<State<NC>>,
-    seeds: Vec<[u32; 4]>,
+    pub(crate) seeds: Vec<[u32; 4]>,
     /// Edge index range of each group (each contour with overlap support, else one group).
     groups: Vec<(u32, u32)>,
     /// All edge indices (used when no tile is active).
     all: Vec<u32>,
     /// Candidate edges of the current tile, per group.
-    cand: Vec<u32>,
-    cand_range: Vec<(u32, u32)>,
+    pub(crate) cand: Vec<u32>,
+    pub(crate) cand_range: Vec<(u32, u32)>,
     tiled: bool,
     /// Visit stamps (per edge) used to skip seeds already evaluated for the current query.
     stamp: Vec<u32>,
     counter: u32,
     /// Warm-start parameters for curve distance queries (per edge).
-    hints: Vec<f64>,
+    pub(crate) hints: Vec<f64>,
     /// Scratch for the overlapping contour combiner.
-    dists: Vec<Dist>,
-    pseudo: Vec<[f64; 3]>,
+    pub(crate) dists: Vec<Dist>,
+    found: Vec<Found>,
+    pub(crate) tiles: Tiles,
 }
 
 impl<'a, const NC: usize, const TD: bool> Evaluator<'a, NC, TD> {
@@ -515,7 +520,8 @@ impl<'a, const NC: usize, const TD: bool> Evaluator<'a, NC, TD> {
             counter: 0,
             hints: vec![0.5; shape.edges.len()],
             dists: vec![[0.0; 4]; shape.contours.len()],
-            pseudo: vec![[0.0; 3]; shape.contours.len()],
+            found: Vec::new(),
+            tiles: Tiles::default(),
         }
     }
 
@@ -528,19 +534,27 @@ impl<'a, const NC: usize, const TD: bool> Evaluator<'a, NC, TD> {
             // Upper bounds of the nearest true distance per channel (slot 3 = any edge) over
             // the tile: the farthest tile corner from a point on the edge.
             let mut ub = [f64::MAX; 4];
-            for e in &edges[s as usize..e as usize] {
+            // The edges that gave them, which are likely the nearest: looked at first.
+            let mut first = [NONE; 4];
+            for (i, e) in (s..e).zip(&edges[s as usize..e as usize]) {
                 let d = max_dist2(lo, hi, e.start)
                     .min(max_dist2(lo, hi, e.mid))
                     .min(max_dist2(lo, hi, e.end));
                 for c in 0..3 {
                     if e.color & (1 << c) != 0 && d < ub[c] {
                         ub[c] = d;
+                        first[c] = i;
                     }
                 }
                 if d < ub[3] {
                     ub[3] = d;
+                    first[3] = i;
                 }
             }
+            self.seeds[g] = match NC {
+                3 => first,
+                _ => [NONE, NONE, NONE, first[3]],
+            };
             let start = self.cand.len() as u32;
             for i in s..e {
                 let e = &edges[i as usize];
@@ -606,56 +620,37 @@ impl<'a, const NC: usize, const TD: bool> Evaluator<'a, NC, TD> {
         if !self.overlap {
             return self.states[0].resolve(edges, p);
         }
-        combine_overlapping::<NC>(
-            &self.states,
-            &self.shape.contours,
-            edges,
-            &mut self.dists,
-            &mut self.pseudo,
-            p,
-        )
+        self.found.clear();
+        self.found.extend(self.states.iter().map(|st| Found::of(st, edges, p)));
+        combine_overlapping::<NC>(&self.found, &self.shape.contours, &mut self.dists)
     }
 }
 
 /// Combines per-contour results so that overlapping contours produce the distance to the
 /// outline of their union (heuristic equivalent to msdfgen's overlapping contour combiner).
-fn combine_overlapping<const NC: usize>(
-    states: &[State<NC>],
-    contours: &[PContour],
-    edges: &[PEdge],
-    dists: &mut [Dist],
-    pseudo: &mut [[f64; 3]],
-    p: Vec2,
-) -> Dist {
+pub(crate) fn combine_overlapping<const NC: usize>(found: &[Found], contours: &[PContour], dists: &mut [Dist]) -> Dist {
     {
         let n = contours.len();
-        let mut shape_acc = Acc::<NC>::EMPTY;
-        let mut inner_acc = Acc::<NC>::EMPTY;
-        let mut outer_acc = Acc::<NC>::EMPTY;
+        let mut shape_acc = Found::NONE;
+        let mut inner_acc = Found::NONE;
+        let mut outer_acc = Found::NONE;
         for i in 0..n {
-            let st = &states[i];
-            let mut d = [0.0; 4];
-            for c in 0..NC {
-                let ch = &st.ch[c];
-                let ps = ch.near_pseudo(edges, p);
-                pseudo[i][c] = ps;
-                d[c] = pick(ch.bucket(), ps);
-            }
-            d[3] = st.tsd.distance;
+            let f = &found[i];
+            let d = f.resolve::<NC>();
             dists[i] = d;
-            shape_acc.merge(st, i);
+            shape_acc.merge::<NC>(f);
             let s = scalar::<NC>(&d);
             let w = contours[i].winding;
             if w > 0 && s >= 0.0 {
-                inner_acc.merge(st, i);
+                inner_acc.merge::<NC>(f);
             }
             if w < 0 && s <= 0.0 {
-                outer_acc.merge(st, i);
+                outer_acc.merge::<NC>(f);
             }
         }
-        let shape_d = shape_acc.resolve(pseudo);
-        let inner_d = inner_acc.resolve(pseudo);
-        let outer_d = outer_acc.resolve(pseudo);
+        let shape_d = shape_acc.resolve::<NC>();
+        let inner_d = inner_acc.resolve::<NC>();
+        let outer_d = outer_acc.resolve::<NC>();
         let inner_s = scalar::<NC>(&inner_d);
         let outer_s = scalar::<NC>(&outer_d);
         let mut d;
