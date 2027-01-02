@@ -19,8 +19,8 @@ sharp text at different sizes. It began as a from-scratch Rust implementation an
 grown into a text rendering system with GPU generation, worker threads and color emoji.
 
 - **Faster generation.** The CPU skips edges that cannot affect a pixel and splits work
-  across threads. Single-threaded MSDF/MTSDF generation is 3.2 to 3.9× faster than
-  msdfgen 1.13 in the [benchmarks below](#better--faster--stronger).
+  across threads. On one thread of an x64 machine, MSDFs and MTSDFs take msdfgen 1.13
+  5 to 20× as long in the [benchmarks below](#better--faster--stronger).
 - **Generate and draw as needed.** Native worker threads prepare missing glyphs; the
   GPU generates their distance fields together and stores them on shared atlas pages.
   Pages grow on demand up to a configurable limit. The renderer runs on native GPUs
@@ -250,33 +250,32 @@ this single-line shaping API.
 
 ## Better / faster / stronger
 
-**Faster:** 3.2 to 3.9× faster than msdfgen 1.13 single-threaded for MSDF/MTSDF, more with threads:
+**Faster:** on one thread, msdfgen 1.13 takes 5 to 20× as long for MSDFs and MTSDFs on an x64 machine with AVX2,
+and 4 to 9× on an ARM one. A glyph on x64, and how many times as long it takes msdfgen:
 
-| Workload (94 printable ASCII glyphs, error correction on) | msdfgen | glyphux | speedup |
+| The same outlines and edge colors | Inter (CFF, cubic) | Inter Variable (TrueType) | Noto Sans JP (kanji) |
 |---|---:|---:|---:|
-| DejaVu Sans (TrueType) MSDF 32 px, 1 thread | 144.9 ms | 36.7 ms | **3.9×** |
-| DejaVu Sans MSDF 64 px, 1 thread | 436.9 ms | 111.6 ms | **3.9×** |
-| DejaVu Sans MTSDF 32 px, 1 thread | 146.0 ms | 37.0 ms | **3.9×** |
-| DejaVu Sans SDF 32 px, 1 thread | 34.0 ms | 14.9 ms | 2.3× |
-| Inter Regular (CFF / cubic) MSDF 32 px, 1 thread | 158.3 ms | 42.0 ms | **3.8×** |
-| Inter Regular MSDF 64 px, 1 thread | 492.0 ms | 134.8 ms | **3.7×** |
-| Inter Regular SDF 32 px, 1 thread | 50.3 ms | 20.6 ms | 2.4× |
-| Atlas: DejaVu MSDF 32 px, 2 threads (msdfgen: OpenMP; glyphux: `par_map`) | 88.1 ms | 18.7 ms | **4.7×** |
-| Large: DejaVu MSDF 256 px, 2 threads in each glyph | 3055 ms | 788 ms | **3.9×** |
+| SDF, 32 px | 63 µs, **3.4×** | 26 µs, **8.1×** | 69 µs, **11.3×** |
+| MSDF, 32 px | 133 µs, **5.7×** | 84 µs, **10.6×** | 277 µs, **12.1×** |
+| MSDF, 64 px | 296 µs, **5.7×** | 150 µs, **12.8×** | 512 µs, **15.0×** |
+| MTSDF, 32 px | 138 µs, **5.5×** | 89 µs, **10.1×** | 292 µs, **11.5×** |
+| MSDF, 32 px, overlap support | 164 µs, **5.1×** | 108 µs, **9.1×** | 650 µs, **7.8×** |
 
-<sub>2-core Intel Xeon @ 2.1 GHz VM, msdfgen built with `-O3` and OpenMP (`OMP_NUM_THREADS=1`
-for the single-thread rows), same shapes, same "simple" edge coloring, best of several runs.
-glyphux side: `cargo bench -p glyphux`.</sub>
+<sub>GitHub's `ubuntu-latest`, neither built for its processor in particular. MSDFs and MTSDFs with error correction.
+The [Benchmarks workflow](https://github.com/Azazel-Labs/Glyphux/actions/workflows/bench.yml) made these in
+[this run](https://github.com/Azazel-Labs/Glyphux/actions/runs/53337957310).</sub>
 
-Against the other Rust generators (fdsm, bymsdfgen, fontdf, msdf_font, klyff_msdf) as well as
-msdfgen: the [Benchmarks workflow](https://github.com/Azazel-Labs/Glyphux/actions/workflows/bench.yml)
-times them all on GitHub's x64 and ARM machines, and measures how much of each glyph comes out
-wrong. [For 0.19.0](https://github.com/Azazel-Labs/Glyphux/actions/runs/52011366147), glyphux was the
-fastest in every test. From the font to a 32 px MSDF on one thread it was 1.1 to 2.6× as fast as
-the runner-up, klyff_msdf, which draws over 5 times as much of each glyph wrong, and 3.7 to 9.6×
-as fast as msdfgen. The benchmark's source is in [`bench/`](bench).
+It also times the other Rust generators (fdsm, bymsdfgen, fontdf, msdf_font, klyff_msdf), and measures how much of each
+glyph comes out wrong. Glyphux was the fastest in every test, on x64 and ARM. From the font to a finished 32 px MSDF on one
+thread it took the runner-up, klyff_msdf, 1.4 to 2.6× as long, with over 5 times as much of each glyph wrong, and
+msdfgen 3.9 to 12.8×. The benchmark's source is in [`bench/`](bench).
 
-Where the speed comes from (none of it changes results):
+Where the speed comes from:
+* **Sixteen texels at a time.** A tile's nearest edges are found for two rows of it together, in
+  `f32` measured from the tile's middle, by loops that [Warpforge](https://github.com/Azazel-Labs/warpforge)
+  compiles for AVX2 as well and picks when the program runs: no build flags, and the same bits either
+  way. Cubics still go a texel at a time. So do fields with a true distance (SDF and
+  MTSDF) where vectors are short, as on ARM, and everything where there are none.
 * **Exact culling.** Each 8×8 tile computes provable upper bounds of the nearest distance per
   channel and drops edges that can't beat them; per texel, edges are rejected by bounding-box
   and corner-extension lower bounds against the current best. Only about 1 to 3 edges per texel get a
@@ -291,19 +290,17 @@ Where the speed comes from (none of it changes results):
   call; Halley's method, which triples the right digits with every step, stops after a step below
   1e-4 (the squared distance is stationary there).
 * **Vectorized error correction.** Exact, conservative prefilters run over the whole field as
-  flat, branchless structure-of-arrays loops that the compiler vectorizes (build with
-  `-C target-cpu=native` to let it use AVX2 and wider). Each texel pair and 2×2 cell is tested
-  once for channel crossings and for a slope that an artifact could hide in, and the scalar artifact
+  flat, branchless structure-of-arrays loops that the compiler vectorizes, for AVX2
+  too. Each texel pair and 2×2 cell is tested once for channel crossings and for a slope that an artifact could hide in, and the scalar artifact
   tests only visit the few neighbor directions and channel pairs that pass. Edge protection likewise only looks at pairs near
   the edge where a channel crosses zero. The exact-distance check only revisits texels the
   base scan flagged, so msdfgen's default "auto" mode costs almost nothing extra.
 * **Built-in threading** across rows of large outputs and a `par_map` helper for atlases.
 
 **Stronger:** exactness and robustness.
-* *The same output as msdfgen, almost to the last bit*, when given the same colored shape:
-  3 TrueType fonts × 94 glyphs × 4 modes gave no difference in ~6 M values (CFF fonts within
-  2.4e-7). The larger set of glyphs in the [benchmark](bench) does find a few texels that
-  differ, in under 0.01% of the values.
+* *The same output as msdfgen, to within the rounding of an `f32`*, when given the same colored
+  shape. In the [benchmark](bench) about 0.01% of the values differ by more, often because
+  two edges are just as near and a channel may go by either.
 * *Exact cubic distance.* msdfgen finds the nearest point on a cubic with a few Newton
   iterations from fixed starts, which can miss tight curves. glyphux isolates the roots of the
   distance derivative in Bernstein form (Descartes' rule of signs) with rigorous pruning

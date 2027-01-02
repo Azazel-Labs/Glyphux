@@ -92,7 +92,7 @@ fn parse_rgba(value: &str) -> std::result::Result<[u8; 4], String> {
         return Err("expected RRGGBB or RRGGBBAA hexadecimal color".into());
     }
     let mut rgba = [255; 4];
-    for (channel, pair) in rgba.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+    for (channel, pair) in rgba.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
         *channel = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
     }
     Ok(rgba)
