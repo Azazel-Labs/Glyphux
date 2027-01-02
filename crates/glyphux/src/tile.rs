@@ -751,3 +751,110 @@ fn corners<const NC: usize>(edge: &Near, xs: &Row, y: &Row, mask: u8, row: &mut 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use warpforge::wide::{Level, limit};
+
+    use super::*;
+    use crate::{DEFAULT_ANGLE_THRESHOLD, FillRule, Shape, edge_coloring_simple};
+
+    const SHAPES: [&str; 6] = [
+        // A square with a hole.
+        "{ 0,0; 0,1; 1,1; 1,0; # } { 0.3,0.3; 0.3,0.7; 0.7,0.7; 0.7,0.3; # }",
+        // Sharp corners.
+        "{ 0,1; 0.2,0.3; 0.9,0.3; 0.35,-0.1; 0.6,-0.8; 0,-0.35; -0.6,-0.8; -0.35,-0.1; -0.9,0.3; -0.2,0.3; # }",
+        // Contours that overlap.
+        "{ 0,0; 0,1; 1,1; 1,0; # } { 0.5,0.5; 0.5,1.5; 1.5,1.5; 1.5,0.5; # }",
+        // Lines that meet cubics, as in an OTF font.
+        "{ 0.67,0.5; 0.58,0.5; (0.55,0.59; 0.48,0.65); 0.38,0.65; (0.38,0.74; 0.65,0.64); # }",
+        // Curves that bend so far that points inside have two nearest places.
+        "{ 0,0; (0.5,-1.9); 1,0; (0.5,0.4); # } { 0.2,0.9; (0.21,1.4); 0.22,0.9; # }",
+        // All three kinds.
+        "{ 0,0; (0.5,-0.5); 1,0; (1.5,0.2; 1.3,0.9); 1,1; (0.5,1.4); 0,1; (-0.4,0.6; -0.3,0.2); # }",
+    ];
+
+    const OVERLAPPING: usize = 2;
+
+    /// Calls `of` with each shape at each size, a tile at a time: where its texels are.
+    fn each_tile(overlap: bool, mut of: impl FnMut(&PreparedShape, [f64; SIDE], [f64; SIDE])) {
+        for (i, desc) in SHAPES.iter().enumerate() {
+            // Without support for overlaps, a point in one contour and out of another has no right sign.
+            if i == OVERLAPPING && !overlap {
+                continue;
+            }
+            let mut shape = Shape::from_description(desc).unwrap();
+            shape.normalize();
+            shape.orient_contours(FillRule::NonZero);
+            edge_coloring_simple(&mut shape, DEFAULT_ANGLE_THRESHOLD, 0);
+            let shape = PreparedShape::new(&shape);
+            for per_unit in [9.3, 23.0] {
+                let tiles = (4.0 * per_unit / SIDE as f64) as usize;
+                for tile in 0..tiles * tiles {
+                    let at =
+                        |from: usize| core::array::from_fn(|i| ((from * SIDE + i) as f64 + 0.5) / per_unit - 1.6013);
+                    of(&shape, at(tile % tiles), at(tile / tiles));
+                }
+            }
+        }
+    }
+
+    fn compare<const NC: usize, const TD: bool>(overlap: bool) {
+        each_tile(overlap, |shape, xs, ys| {
+            let corners = (Vec2::new(xs[0], ys[0]), Vec2::new(xs[SIDE - 1], ys[SIDE - 1]));
+            let mut one = Evaluator::<NC, TD>::new(shape, overlap);
+            let mut all = Evaluator::<NC, TD>::new(shape, overlap);
+            one.set_tile(corners.0, corners.1);
+            all.set_tile(corners.0, corners.1);
+            let mut dists = Dists::default();
+            let mut before = None;
+            for level in Level::supported() {
+                limit(level);
+                all.hints.fill(0.5);
+                all.tile(&xs, &ys, &mut dists);
+                let bits = dists
+                    .as_flattened()
+                    .iter()
+                    .map(|d| d.map(f64::to_bits))
+                    .collect::<Vec<_>>();
+                assert!(
+                    before.replace(bits.clone()).is_none_or(|b| b == bits),
+                    "{}",
+                    level.name()
+                );
+            }
+            for (y, row) in dists.iter().enumerate() {
+                for (x, d) in row.iter().enumerate() {
+                    let p = Vec2::new(xs[x], ys[y]);
+                    let want = one.distance(p);
+                    // A channel by itself may go either way between two edges that are just as near: what's drawn may not.
+                    let drawn = |d: &Dist| match NC {
+                        3 => median(d[0], d[1], d[2]),
+                        1 => d[0],
+                        _ => d[3],
+                    };
+                    assert!(
+                        (drawn(d) - drawn(&want)).abs() < 2e-6,
+                        "{NC} {TD} {p:?}: {d:?}, not {want:?}"
+                    );
+                    assert!(
+                        !TD || (d[3] - want[3]).abs() < 2e-6,
+                        "{NC} {p:?}: {} away, not {}",
+                        d[3],
+                        want[3]
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_tile_has_the_distances_of_each_texel_by_itself_at_every_level() {
+        for overlap in [false, true] {
+            compare::<0, true>(overlap);
+            compare::<1, false>(overlap);
+            compare::<3, false>(overlap);
+            compare::<3, true>(overlap);
+        }
+    }
+}
