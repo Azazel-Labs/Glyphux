@@ -252,10 +252,11 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.24.1"
+version = "0.26.1"
 dependencies = [
  "bytemuck",
  "ttf-parser",
+ "warpforge",
 ]
 
 [[package]]
@@ -279,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.24.1"
+version = "0.26.1"
 dependencies = [
  "bytemuck",
  "glyphux",
@@ -693,6 +694,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "warpforge"
+version = "0.61.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af42538fa23858fb521e7601df8b6bedaff5a744ee962027cfa4a1053f4f767a"
 
 [[package]]
 name = "wide"
