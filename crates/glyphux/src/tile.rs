@@ -399,7 +399,7 @@ fn visit<const NC: usize, const TD: bool>(job: &Job<'_>, i: usize, rows: &mut [S
             let hits = match edge.geom {
                 GeomData::Line(_) => to_line(&near, job.xs, y),
                 GeomData::Quad(_) => to_quad(&near, job.xs, y, &mut from),
-                GeomData::Curve(_) => one_by_one(edge, job, y, need, &mut from),
+                GeomData::Curve(_) => one_by_one(edge, &near, job, y, need, &mut from),
             };
             for c in 0..4 {
                 if mask & (1 << c) != 0 {
@@ -686,16 +686,28 @@ fn root(ca: f32, cb: f32, cc: &Row, cd: &Row, from: &Row, lo: &Row, hi: &Row) ->
 
 /// A cubic's distances, each texel's by itself, and only where it may be the nearest.
 #[inline(always)]
-fn one_by_one(edge: &PEdge, job: &Job<'_>, y: &Row, need: [bool; LANES], from: &mut Row) -> Hits {
+fn one_by_one(edge: &PEdge, near: &Near, job: &Job<'_>, y: &Row, need: [bool; LANES], from: &mut Row) -> Hits {
     let mut hits = Hits::NONE;
     for x in 0..LANES {
         if need[x] {
             let p = job.middle + Vec2::new(f64::from(job.xs[x]), f64::from(y[x]));
             let mut hint = f64::from(from[x]);
             let (mut sd, param) = edge.signed_distance_hint(p, &mut hint);
-            (hits.distance[x], hits.dot[x]) = (sd.distance as f32, sd.dot as f32);
+            let mut distance = sd.distance as f32;
+            if param <= 0.0 || param >= 1.0 {
+                // To an end, as the edge that starts there has it: the two have to be the same for a tie.
+                let p = P { x: job.xs[x], y: y[x] };
+                let to = p.from(if param <= 0.0 { near.start } else { near.end });
+                distance = to.dot(to).sqrt().copysign(distance);
+            }
+            (hits.distance[x], hits.dot[x]) = (distance, sd.dot as f32);
             edge.to_pseudo(&mut sd, p, param);
-            hits.pseudo[x] = sd.distance as f32;
+            let pseudo = sd.distance as f32;
+            hits.pseudo[x] = if pseudo.abs() < distance.abs() {
+                pseudo
+            } else {
+                distance
+            };
             from[x] = hint as f32;
         }
     }
