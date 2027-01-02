@@ -19,11 +19,15 @@ pub(crate) const SIDE: usize = 8;
 const LANES: usize = 2 * SIDE;
 
 /// Whether this is faster than a texel at a time here: where there are vectors.
-pub(crate) const USED: bool = cfg!(any(
+const USED: bool = cfg!(any(
     target_feature = "sse2",
     target_feature = "neon",
     target_feature = "simd128"
 ));
+
+/// The most edges a tile may have near it for this to be faster. Every edge costs all of a tile's texels something,
+/// and with short vectors and many edges that's more than each texel's own nearest few.
+const MOST_EDGES: usize = if cfg!(target_feature = "sse2") { usize::MAX } else { 12 };
 
 /// A number for each texel of a pair of rows.
 type Row = [f32; LANES];
@@ -215,6 +219,11 @@ struct Job<'a> {
 }
 
 impl<const NC: usize, const TD: bool> Evaluator<'_, NC, TD> {
+    /// Whether [`Self::tile`] is the faster way for the tile that's set.
+    pub(crate) fn takes_tile(&self) -> bool {
+        USED && self.cand.len() <= MOST_EDGES
+    }
+
     /// [`Self::distance`] of the points at each of `xs` and `ys`, all inside the tile that's set.
     pub(crate) fn tile(&mut self, xs: &[f64; SIDE], ys: &[f64; SIDE], out: &mut Dists) {
         let middle = Vec2::new(f64::midpoint(xs[0], xs[SIDE - 1]), f64::midpoint(ys[0], ys[SIDE - 1]));

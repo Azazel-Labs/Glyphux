@@ -171,7 +171,7 @@ fn run<const N: usize, const NC: usize, const TD: bool>(
                 let pa = proj.unproject(Vec2::new(x0 as f64 + 0.5, ya));
                 let pb = proj.unproject(Vec2::new((x1 - 1) as f64 + 0.5, yb));
                 ev.set_tile(pa.min(pb), pa.max(pb));
-                if tile::USED {
+                if ev.takes_tile() {
                     // A short tile goes on past its end, as far as the last texel again and again.
                     let ys = core::array::from_fn(|rr| proj.unproject(Vec2::new(0.0, ty(r0 + rr.min(rows - 1)))).y);
                     let xs =
