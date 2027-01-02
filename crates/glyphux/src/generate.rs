@@ -180,7 +180,7 @@ fn run<const N: usize, const NC: usize, const TD: bool>(
                     ev.tile(&xs, &ys, &mut dists);
                     for (rr, dists) in dists[..rows].iter().enumerate() {
                         let row = &mut chunk[(rr * w + x0) * N..(rr * w + x1) * N];
-                        for (px, d) in row.chunks_exact_mut(N).zip(dists) {
+                        for (px, d) in row.as_chunks_mut::<N>().0.iter_mut().zip(dists) {
                             store::<N, NC>(px, d, &mapping);
                         }
                     }

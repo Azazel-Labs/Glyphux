@@ -87,7 +87,7 @@ pub(crate) mod tests {
             let q = g - middle;
             [g - (q - q / 2), p, q]
         };
-        let mut raw: Vec<u8> = rgba.chunks_exact(4).map(|c| c[3]).collect();
+        let mut raw: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|c| c[3]).collect();
         let rows: Vec<u8> = (0..height).map(|y| filters[y % filters.len()]).collect();
         raw.extend(&rows);
         let (mut extra, mut skip) = (Vec::new(), 0);

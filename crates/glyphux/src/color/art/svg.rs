@@ -559,10 +559,11 @@ impl<'t, 'a> Artist<'t, 'a> {
     }
 
     fn shape(&mut self, e: &Styled<'_, '_>, style: &Style, to: Affine, alpha: f32) {
-        if style.fill != Ink::None && e.element.name != "line" {
-            if let Some(shape) = outline(e, style.rule, to) {
-                self.paint(shape, &style.fill, alpha * style.fill_opacity, e, to);
-            }
+        if style.fill != Ink::None
+            && e.element.name != "line"
+            && let Some(shape) = outline(e, style.rule, to)
+        {
+            self.paint(shape, &style.fill, alpha * style.fill_opacity, e, to);
         }
         if style.stroke == Ink::None || style.width <= 0.0 {
             return;
@@ -750,15 +751,16 @@ impl<'t, 'a> Artist<'t, 'a> {
             let offset = offset.clamp(0.0, 1.0).max(least);
             // SVG mixes colors and alpha apart, and the line mixes them premultiplied. Where both
             // change, steps between keep the two close.
-            if let Some(&before) = out.last() {
-                if before.color[3] != color[3] && before.color[..3] != color[..3] {
-                    for k in 1..16u8 {
-                        let t = f32::from(k) / 16.0;
-                        out.push(ColorStop {
-                            offset: before.offset + (offset - before.offset) * f64::from(t),
-                            color: std::array::from_fn(|c| before.color[c] + (color[c] - before.color[c]) * t),
-                        });
-                    }
+            if let Some(&before) = out.last()
+                && before.color[3] != color[3]
+                && before.color[..3] != color[..3]
+            {
+                for k in 1..16u8 {
+                    let t = f32::from(k) / 16.0;
+                    out.push(ColorStop {
+                        offset: before.offset + (offset - before.offset) * f64::from(t),
+                        color: std::array::from_fn(|c| before.color[c] + (color[c] - before.color[c]) * t),
+                    });
                 }
             }
             out.push(ColorStop { offset, color });

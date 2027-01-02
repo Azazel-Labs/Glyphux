@@ -52,16 +52,16 @@ pub fn to_json(font: &FontGeometry, layout: &AtlasLayout, cfg: &AtlasConfig) -> 
         layout.height,
         if y_origin == YOrigin::Bottom { "bottom" } else { "top" }
     );
-    if cfg.grid.is_some() {
-        if let Some(p) = layout.placements.iter().flatten().next() {
-            let cols = layout.width.div_ceil(p.rect.w + cfg.spacing);
-            let rows = layout.height.div_ceil(p.rect.h + cfg.spacing);
-            let _ = write!(
-                s,
-                ",\"grid\":{{\"cellWidth\":{},\"cellHeight\":{},\"columns\":{},\"rows\":{}}}",
-                p.rect.w, p.rect.h, cols, rows
-            );
-        }
+    if cfg.grid.is_some()
+        && let Some(p) = layout.placements.iter().flatten().next()
+    {
+        let cols = layout.width.div_ceil(p.rect.w + cfg.spacing);
+        let rows = layout.height.div_ceil(p.rect.h + cfg.spacing);
+        let _ = write!(
+            s,
+            ",\"grid\":{{\"cellWidth\":{},\"cellHeight\":{},\"columns\":{},\"rows\":{}}}",
+            p.rect.w, p.rect.h, cols, rows
+        );
     }
     s.push('}');
     let m = &font.metrics;

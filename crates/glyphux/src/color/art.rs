@@ -122,7 +122,9 @@ impl ColorArt {
         // PNG holds straight alpha.
         let straight: Vec<u8> = image
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|c| {
                 let a = u32::from(c[3]);
                 let part = |v: u8| ((u32::from(v) * 255 + a / 2) / a.max(1)).min(255) as u8;
@@ -440,10 +442,10 @@ impl<'a> Painter<'a> for Reader<'_, '_> {
         if let Some(shape) = own {
             self.drawn.clip(shape);
         }
-        if let Some(paint) = self.read(paint) {
-            if let Err(e) = self.drawn.fill(paint) {
-                self.error = Some(e);
-            }
+        if let Some(paint) = self.read(paint)
+            && let Err(e) = self.drawn.fill(paint)
+        {
+            self.error = Some(e);
         }
         if clipped {
             self.pop_clip();

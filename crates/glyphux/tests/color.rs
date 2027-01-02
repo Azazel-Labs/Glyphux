@@ -259,10 +259,12 @@ fn real_colr_fonts() {
             .unwrap();
         let f = ColorField::build(&g, ColorFieldConfig::default()).unwrap();
         let image = f.render(32).unwrap();
-        assert!(image.data().chunks_exact(4).map(|p| p[3]).sum::<f32>() > 100.0);
+        assert!(image.data().as_chunks::<4>().0.iter().map(|p| p[3]).sum::<f32>() > 100.0);
         let expected: Vec<_> = reference
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
         let error: f32 = image
             .data()

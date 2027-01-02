@@ -48,10 +48,12 @@ impl Rng {
     /// A different palette color than `cur`. If `banned` is a palette color distinct from
     /// `cur`, the result also differs from `banned` (i.e. it is the remaining third color).
     fn switch(&mut self, cur: EdgeColor, banned: Option<EdgeColor>) -> EdgeColor {
-        if let Some(b) = banned {
-            if b != cur && PALETTE.contains(&b) && PALETTE.contains(&cur) {
-                return PALETTE.iter().copied().find(|c| *c != cur && *c != b).unwrap();
-            }
+        if let Some(b) = banned
+            && b != cur
+            && PALETTE.contains(&b)
+            && PALETTE.contains(&cur)
+        {
+            return PALETTE.iter().copied().find(|c| *c != cur && *c != b).unwrap();
         }
         let others: [EdgeColor; 2] = match cur {
             EdgeColor::CYAN => [EdgeColor::MAGENTA, EdgeColor::YELLOW],

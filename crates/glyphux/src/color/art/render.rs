@@ -287,7 +287,9 @@ pub(super) fn picture(p: &ColorPicture, ppem: f64, skew: f64) -> Option<ColorIma
     let (low, high) = ((bottom * skew).min(top * skew), (bottom * skew).max(top * skew));
     let at = frame(left + low, -top, right + high, -bottom)?;
     let source: Vec<[f32; 4]> = pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| premultiply([c[0], c[1], c[2], c[3]].map(|v| f32::from(v) / 255.0)))
         .collect();
     let (width, height) = ((at[2] - at[0]) as u32, (at[3] - at[1]) as u32);

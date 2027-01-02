@@ -39,7 +39,11 @@ impl FontPalette {
 
     /// Its colors: sRGB RGBA8 with straight alpha.
     pub fn colors(&self) -> impl ExactSizeIterator<Item = [u8; 4]> + '_ {
-        self.table[COLORS..].chunks_exact(4).map(|c| [c[2], c[1], c[0], c[3]])
+        self.table[COLORS..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| [c[2], c[1], c[0], c[3]])
     }
 
     pub(super) fn table(&self) -> &[u8] {
@@ -63,7 +67,12 @@ impl Font<'_> {
         let records = long(table, 8)?;
         let first = usize::from(short(table, 12 + 2 * usize::from(index))?);
         let colors = table.get(records.checked_add(4 * first)?..)?.get(..4 * entries)?;
-        let colors: Vec<_> = colors.chunks_exact(4).map(|c| [c[2], c[1], c[0], c[3]]).collect();
+        let colors: Vec<_> = colors
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| [c[2], c[1], c[0], c[3]])
+            .collect();
         Some(FontPalette::new(&colors))
     }
 

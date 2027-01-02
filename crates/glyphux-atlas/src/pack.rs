@@ -162,10 +162,10 @@ impl Skyline {
     pub fn insert(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
         let mut best: Option<(u32, u64, usize)> = None;
         for i in 0..self.nodes.len() {
-            if let Some((y, waste)) = self.fit(i, w, h) {
-                if best.is_none_or(|(by, bw, _)| (y + h, waste) < (by + h, bw)) {
-                    best = Some((y, waste, i));
-                }
+            if let Some((y, waste)) = self.fit(i, w, h)
+                && best.is_none_or(|(by, bw, _)| (y + h, waste) < (by + h, bw))
+            {
+                best = Some((y, waste, i));
             }
         }
         let (y, _, i) = best?;

@@ -1059,7 +1059,7 @@ fn protect_extreme(px: &[f32; 3], m: f32, mask: u8) -> bool {
 
 /// Flattens all texels marked as errors to their median.
 fn apply<const N: usize>(stencil: &[u8], out: &mut Bitmap<N>) {
-    for (px, s) in out.data_mut().chunks_exact_mut(N).zip(stencil) {
+    for (px, s) in out.data_mut().as_chunks_mut::<N>().0.iter_mut().zip(stencil) {
         if s & ERROR != 0 {
             let m = median(px[0], px[1], px[2]);
             px[0] = m;

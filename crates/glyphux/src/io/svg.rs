@@ -735,10 +735,10 @@ pub(crate) fn attr<'a>(e: &'a Element<'_>, key: &str) -> Option<&'a str> {
 fn prop(e: &Element<'_>, key: &str) -> Option<String> {
     if let Some(style) = attr(e, "style") {
         for decl in style.split(';') {
-            if let Some((k, v)) = decl.split_once(':') {
-                if k.trim() == key {
-                    return Some(v.trim().to_string());
-                }
+            if let Some((k, v)) = decl.split_once(':')
+                && k.trim() == key
+            {
+                return Some(v.trim().to_string());
             }
         }
     }
@@ -873,27 +873,28 @@ pub fn load_svg(doc: &str, selection: SvgPathSelection) -> Result<SvgShape, SvgE
         };
         let path_data: Option<String> = match e.name {
             "svg" => {
-                if view_box.is_none() {
-                    if let Some(vb) = attr(&e, "viewBox") {
-                        let mut lx = Lexer::new(vb);
-                        let v: Vec<f64> = std::iter::from_fn(|| lx.number()).collect();
-                        if v.len() == 4 {
-                            view_box = Some([v[0], v[1], v[2], v[3]]);
-                        }
+                if view_box.is_none()
+                    && let Some(vb) = attr(&e, "viewBox")
+                {
+                    let mut lx = Lexer::new(vb);
+                    let v: Vec<f64> = std::iter::from_fn(|| lx.number()).collect();
+                    if v.len() == 4 {
+                        view_box = Some([v[0], v[1], v[2], v[3]]);
                     }
                 }
                 None
             }
             _ => path_data(&e),
         };
-        if let Some(d) = path_data {
-            if !is_hidden && !no_fill {
-                // (Mirroring transforms reverse contours; orienting them below fixes that.)
-                let mut s = parse_path_data_with(&d, local)?;
-                s.normalize();
-                s.orient_contours(rule.unwrap_or(FillRule::NonZero));
-                parts.push(s);
-            }
+        if let Some(d) = path_data
+            && !is_hidden
+            && !no_fill
+        {
+            // (Mirroring transforms reverse contours; orienting them below fixes that.)
+            let mut s = parse_path_data_with(&d, local)?;
+            s.normalize();
+            s.orient_contours(rule.unwrap_or(FillRule::NonZero));
+            parts.push(s);
         }
         if !tag.self_closing
             && !matches!(

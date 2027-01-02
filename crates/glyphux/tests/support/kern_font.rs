@@ -18,7 +18,7 @@ pub fn font(kern: Vec<u8>) -> Vec<u8> {
         out[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
         out[entry + 12..entry + 16].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
         out.extend(bytes);
-        while out.len() % 4 != 0 {
+        while !out.len().is_multiple_of(4) {
             out.push(0);
         }
     }

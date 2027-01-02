@@ -49,10 +49,10 @@ impl Paints<'_> {
         if let (Some(count), Some(at)) = (self.u16(2), self.u32(4)) {
             self.layers = self.records(at, count)?;
         }
-        if let Some(list) = self.u32(14).filter(|_| self.u16(0) != Some(0)) {
-            if let Some(count) = self.u32(list) {
-                self.graphs = self.records(list + 4, count)?;
-            }
+        if let Some(list) = self.u32(14).filter(|_| self.u16(0) != Some(0))
+            && let Some(count) = self.u32(list)
+        {
+            self.graphs = self.records(list + 4, count)?;
         }
         self.glyph(id)
     }

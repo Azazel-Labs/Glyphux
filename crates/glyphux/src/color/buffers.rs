@@ -181,8 +181,10 @@ mod tests {
         let data = field.encode([10, 20]).unwrap();
         let words = |bytes: &[u8]| {
             bytes
-                .chunks_exact(4)
-                .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| u32::from_le_bytes(*word))
                 .collect::<Vec<_>>()
         };
         assert_eq!(words(&data.tiles), [12, 23, 2, 0, 0, 1, u32::MAX, u32::MAX]);

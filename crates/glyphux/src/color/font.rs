@@ -213,10 +213,10 @@ impl<'a> Painter<'a> for Importer<'_, 'a> {
         self.pending = Some(glyph.shape);
     }
     fn paint(&mut self, paint: colr::Paint<'a>) {
-        if self.error.is_none() {
-            if let Err(e) = self.add_paint(paint) {
-                self.error = Some(e);
-            }
+        if self.error.is_none()
+            && let Err(e) = self.add_paint(paint)
+        {
+            self.error = Some(e);
         }
     }
     fn push_clip(&mut self) {

@@ -290,10 +290,10 @@ fn parse_contour(s: &str, base: usize) -> Result<Contour, ParseError> {
         return err("contour ends with an edge specification", base + s.len());
     }
     // Implicitly close the contour if the last point is not the first.
-    if let (Some(f), Some(l)) = (first, last) {
-        if f != l {
-            contour.add_edge(Edge::line(l, f));
-        }
+    if let (Some(f), Some(l)) = (first, last)
+        && f != l
+    {
+        contour.add_edge(Edge::line(l, f));
     }
     Ok(contour)
 }

@@ -253,7 +253,9 @@ impl ColorArgs {
         });
         let pixels: Vec<u8> = image
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|pixel| straight_srgb(source_over([pixel[0], pixel[1], pixel[2], pixel[3]], background)))
             .collect();
         Ok(glyphux::io::png::encode_png(size, size, 4, &pixels))

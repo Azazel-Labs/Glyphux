@@ -212,7 +212,9 @@ pub fn read_fl32(bytes: &[u8]) -> Option<(u32, u32, usize, Vec<f32>)> {
         // Rows are stored bottom to top.
         for src in body.chunks_exact(row * 4).rev() {
             data.extend(
-                src.chunks_exact(4)
+                src.as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
             );
         }
