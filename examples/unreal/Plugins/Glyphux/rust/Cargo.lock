@@ -147,19 +147,16 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.26.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dfccf0d38d134bffd78765ae138edda478753ac3f82dbabdb3ef1b42f7fac5d"
+version = "0.27.0"
 dependencies = [
  "bytemuck",
  "ttf-parser",
+ "warpforge",
 ]
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.26.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6657d79bf8a140bc020b9f2d9ac842c330730cc02c30d684f32a0b83369849e8"
+version = "0.27.0"
 dependencies = [
  "bytemuck",
  "glyphux",
@@ -466,6 +463,12 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
+name = "warpforge"
+version = "0.61.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af42538fa23858fb521e7601df8b6bedaff5a744ee962027cfa4a1053f4f767a"
 
 [[package]]
 name = "yoke"
